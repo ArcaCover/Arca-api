@@ -29,6 +29,7 @@ import { DEFAULT_PLANS, catalogIdsOf, priceColumnOf } from './webapp/plans.js';
 import { REAL_WEBAPP_ADAPTERS, type RealWebappAdapters, type StorageClient } from './webapp/real-adapters.js';
 import type { ReconcileReport } from './webapp/billing-events.js';
 import type { WebappRepository } from './webapp/types.js';
+import { SpendWatch } from './pipeline/spend-alert.js';
 
 /**
  * The webapp of the debug modes: accounts, organizations and billing in memory, behind the simulated login and payment. Its
@@ -177,6 +178,10 @@ export async function compose(env: ReturnType<typeof loadEnv>,
     // Null in production unless its environment sets one: spend is recorded there, not capped (DN-12 §5).
     spendCeilingUsd: env.apifySpendCeilingUsd,
   }) : null;
+  // Tells the admins (a CloudWatch alarm on its log line) when a day of scans spends past a threshold. Never a limit.
+  const spendWatch = env.sourceMode === 'live' && (env.SPEND_ALERT_APIFY_USD_PER_DAY || env.SPEND_ALERT_OPENAI_TOKENS_PER_DAY)
+    ? new SpendWatch({ apifyUsd: env.SPEND_ALERT_APIFY_USD_PER_DAY ?? null, openAiTokens: env.SPEND_ALERT_OPENAI_TOKENS_PER_DAY ?? null,
+      recentApifyRuns: (since, limit) => repository.recentApifyRuns(since, limit) }) : undefined;
   const sources = env.sourceMode === 'mock' ? mockSources() : {
     website: new WebsiteExtractionSource(repository, websiteEvidenceProvider!, undefined,
       { reuseMaxAgeMs: env.WEBSITE_SIGNAL_REUSE_MAX_AGE_MS }),
@@ -210,7 +215,7 @@ export async function compose(env: ReturnType<typeof loadEnv>,
   const clientIps = new WeakMap<Request, string>();
   const { app, drain, recoverAssessments } = createApp({ repository, assessmentRepository, domainResolver, debug, assessmentAgent,
     webapp: webapp && { service: webapp.service, auth: webapp.auth },
-    pipeline: new InProcessPipeline({ ...sources, repository, timeoutMs: env.PIPELINE_TIMEOUT_MS }),
+    pipeline: new InProcessPipeline({ ...sources, repository, timeoutMs: env.PIPELINE_TIMEOUT_MS, spendWatch }),
     sessionSecret: env.SESSION_TOKEN_SECRET, corsOrigins: env.corsOrigins,
     renderReport: renderPdf, assessmentEngine: env.ASSESSMENT_ENGINE, underwritingBookingUrl: env.UNDERWRITING_BOOKING_URL,
     scanCacheTtlMs: env.SCAN_CACHE_TTL_MS, partialRepairCooldownMs: env.SCAN_PARTIAL_REPAIR_COOLDOWN_MS,

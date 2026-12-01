@@ -77,6 +77,10 @@ const EnvSchema = z.object({
   // live-debug defaults to 30. The largest recorded extraction (25 attorneys) made 12; it would have made
   // 26 had every one of its phases needed a repair.
   OPENAI_MAX_REQUESTS_PER_SCAN: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).optional()),
+  // Thresholds that tell the admins when a day of scans spends more than expected (pipeline/spend-alert.ts). An alert,
+  // never a limit: no scan is refused. Unset means no alert for that provider.
+  SPEND_ALERT_APIFY_USD_PER_DAY: z.preprocess(blankAsUnset, z.coerce.number().finite().positive().optional()),
+  SPEND_ALERT_OPENAI_TOKENS_PER_DAY: z.preprocess(blankAsUnset, z.coerce.number().int().positive().optional()),
   // Kept in step with SCAN_CACHE_TTL_MS. If this expires first, repairing a partial scan
   // re-pays the directory runs it was meant to reuse.
   APIFY_QUERY_CACHE_TTL_MS: z.coerce.number().int().positive().default(604_800_000),

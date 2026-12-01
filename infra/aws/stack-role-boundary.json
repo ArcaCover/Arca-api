@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "WhatTheStackRolesMayEverDo",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:*", "ssmmessages:*", "ec2messages:*",
+        "ecr:*",
+        "logs:CreateLogStream", "logs:DescribeLogStreams", "logs:PutLogEvents",
+        "cloudformation:DescribeStacks",
+        "ses:SendEmail", "ses:SendRawEmail"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
