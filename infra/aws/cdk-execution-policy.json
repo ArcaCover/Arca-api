@@ -46,6 +46,7 @@
         "iam:DeleteRole",
         "iam:GetRole",
         "iam:UpdateRole",
+        "iam:UpdateRoleDescription",
         "iam:UpdateAssumeRolePolicy",
         "iam:TagRole",
         "iam:UntagRole",
@@ -96,17 +97,24 @@
       }
     },
     {
-      "Sid": "NeverLiftTheBoundary",
+      "Sid": "RollBackABoundary",
+      "Effect": "Allow",
+      "Action": "iam:DeleteRolePermissionsBoundary",
+      "Resource": [
+        "arn:aws:iam::194633188202:role/ArcaDemoStack-*",
+        "arn:aws:iam::194633188202:role/arca-github-deploy"
+      ]
+    },
+    {
+      "Sid": "NeverChangeTheBoundaryPolicy",
       "Effect": "Deny",
       "Action": [
-        "iam:DeleteRolePermissionsBoundary",
         "iam:CreatePolicyVersion",
         "iam:DeletePolicy",
         "iam:DeletePolicyVersion",
         "iam:SetDefaultPolicyVersion"
       ],
       "Resource": [
-        "arn:aws:iam::194633188202:role/*",
         "arn:aws:iam::194633188202:policy/ArcaStackRoleBoundary"
       ]
     },
