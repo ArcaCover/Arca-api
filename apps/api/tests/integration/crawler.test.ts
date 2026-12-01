@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { it, expect } from 'vitest';
 import { MAX_PAGE_ATTEMPTS, crawlWebsite, type CrawlResult } from '../../src/pipeline/crawler.js';
+import { publicTargets, type ProxyTargets } from '../../src/pipeline/browser-proxy.js';
 import { crawlNotes, unreadableWebsite } from '../../src/pipeline/website-outcome.js';
 
 // Every test here drives a real headless Chromium against fixture transports: no request leaves the machine.
@@ -11,12 +12,16 @@ const path = (url: string) => new URL(url).pathname;
 const listed = (result: CrawlResult) => (result.issues ?? [])
   .map(issue => `${issue.scope} ${issue.code} ${issue.status} ${new URL(issue.url).host}${path(issue.url)}`).sort();
 // The crawl also reads the sitemap through the same transport. Tests that count what the transport was asked turn that off.
-// The browser follows a redirect with its own network, so a loopback server stands for the www host behind one.
+// The browser follows a redirect hop by itself, through the proxy, so a loopback server stands for the www host behind one.
 async function loopback(handler: Parameters<typeof createServer>[1]) {
   const server = createServer(handler);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as { port: number };
-  return { port, hostResolverRules: `MAP www.fixture.example 127.0.0.1:${port}`,
+  // The browser reaches the network only through the crawler's checking proxy: the www host is let through to this
+  // server, and every other host goes through the real check, which refuses loopback.
+  const proxyTargets: ProxyTargets = async (host, targetPort) => host === 'www.fixture.example'
+    ? [{ address: '127.0.0.1', port }] : publicTargets(host, targetPort);
+  return { port, proxyTargets,
     close: async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } };
 }
 
@@ -175,7 +180,7 @@ it('takes a file behind a redirect for a link to non-HTML content, not for a pag
         if (path(raw) === '/about') return html('About the firm');
         return { status: 301, headers: { location: `http://www.fixture.example${path(raw)}` }, body: Buffer.alloc(0) };
       },
-    }, { hostResolverRules: www.hostResolverRules, sitemap: false });
+    }, { proxyTargets: www.proxyTargets, sitemap: false });
     expect(result.pages.map(page => path(page.url))).toEqual(['/', '/about']);
     expect(result.partial).toBe(false);
     expect(listed(result)).toEqual([
@@ -214,7 +219,7 @@ it('drops the download of a file it will not read', async () => {
         droppedBeforeNextPage = await Promise.race([dropped, sleep(5000, false, { ref: false })]);
         return html('Later');
       },
-    }, { concurrency: 1, hostResolverRules: www.hostResolverRules });
+    }, { concurrency: 1, proxyTargets: www.proxyTargets });
     expect(result.pages.map(page => path(page.url))).toEqual(['/', '/later']);
     expect(listed(result)).toEqual(['page NOT_HTML null fixture.example/archive']);
     expect(result.partial).toBe(false);
@@ -269,10 +274,13 @@ it('keeps a redirect to an address outside the site away from the browser and ou
   }
 }, 30_000);
 
-it('does not keep a page whose redirect chain ended off the site after a hop the handler never saw', async () => {
+it('never fetches an internal address that a redirect chain reaches after a hop the handler never saw', async () => {
   // The www host is on the site, so its redirect is handed to the browser; its own redirect onwards is followed by
-  // the browser alone. What it lands on is not the firm's page.
+  // the browser alone, through the crawler's proxy, which refuses a loopback address before any socket opens (the
+  // security review of 2026-12-01: it stood for http://169.254.169.254/ and the API's own port).
+  const served: string[] = [];
   const www = await loopback((request, response) => {
+    served.push(request.url ?? '');
     if (request.url === '/elsewhere') response.writeHead(302, { location: `http://127.0.0.1:${(request.socket.localPort)}/foreign` }).end();
     else response.writeHead(200, { 'content-type': 'text/html' }).end('<body>FOREIGN CONTENT</body>');
   });
@@ -281,10 +289,14 @@ it('does not keep a page whose redirect chain ended off the site after a hop the
       robots: async () => ({ status: 404, text: '' }),
       response: async raw => path(raw) === '/' ? html('Smith Law<a href="/elsewhere">Elsewhere</a>')
         : { status: 301, headers: { location: 'http://www.fixture.example/elsewhere' }, body: Buffer.alloc(0) },
-    }, { hostResolverRules: www.hostResolverRules });
+    }, { proxyTargets: www.proxyTargets });
+    expect(served).toEqual(['/elsewhere']);
     expect(result.pages.map(page => path(page.url))).toEqual(['/']);
     expect(result.pages.some(page => page.text.includes('FOREIGN'))).toBe(false);
-    expect(listed(result)).toEqual(['page OFF_SITE_REDIRECT 200 fixture.example/elsewhere']);
+    expect(listed(result)).toEqual([
+      'page OFF_SITE_REDIRECT 403 fixture.example/elsewhere',
+      `request REQUEST_FAILED null 127.0.0.1:${www.port}/foreign`,
+    ]);
     expect(result.issues?.find(issue => issue.code === 'OFF_SITE_REDIRECT')?.detail).toBe('127.0.0.1');
     expect(result.partial).toBe(false);
   } finally {
@@ -306,7 +318,7 @@ it('does not keep a page whose redirect chain ends on a path robots.txt excludes
       robots: async () => ({ status: 200, text: 'User-agent: *\nDisallow: /private/' }),
       response: async raw => path(raw) === '/' ? html('Smith Law<a href="/private">Private</a>')
         : { status: 301, headers: { location: `http://www.fixture.example${path(raw)}` }, body: Buffer.alloc(0) },
-    }, { hostResolverRules: www.hostResolverRules });
+    }, { proxyTargets: www.proxyTargets });
     expect(result.pages.map(page => path(page.url))).toEqual(['/']);
     expect(result.pages.some(page => page.text.includes('SECRET'))).toBe(false);
     // The site's answer about the link, as for a link robots.txt excludes outright: not a failure, not partial.
@@ -338,7 +350,7 @@ for (const [label, trigger] of [
         robots: async () => ({ status: 200, text: 'User-agent: *\nDisallow: /private/' }),
         response: async raw => path(raw) === '/' ? html(`Smith Law ${trigger}`)
           : { status: 301, headers: { location: `http://www.fixture.example${path(raw)}` }, body: Buffer.alloc(0) },
-      }, { hostResolverRules: www.hostResolverRules, seedOnly: true });
+      }, { proxyTargets: www.proxyTargets, seedOnly: true });
       // The navigation did happen: the browser reached the excluded URL (the known limit of DN-07 §6).
       expect(served).toContain('/private/');
       expect(result.pages.some(page => page.text.includes('SECRET'))).toBe(false);
@@ -383,7 +395,7 @@ it('does not keep another host\'s page that a meta refresh reached through hops 
       robots: async () => ({ status: 404, text: '' }),
       response: async raw => path(raw) === '/' ? html('Smith Law <meta http-equiv="refresh" content="0.3;url=/go">')
         : { status: 301, headers: { location: `http://www.fixture.example${path(raw)}` }, body: Buffer.alloc(0) },
-    }, { hostResolverRules: `MAP www.fixture.example 127.0.0.1:${port},MAP other.example 127.0.0.1:${port}`, seedOnly: true });
+    }, { proxyTargets: async host => { if (['www.fixture.example', 'other.example'].includes(host)) return [{ address: '127.0.0.1', port }]; throw new Error('Unsafe'); }, seedOnly: true });
     expect(served).toContain('other.example/landing');
     expect(result.pages).toEqual([]);
     expect(listed(result)).toEqual(['page OFF_SITE_REDIRECT 200 fixture.example/']);
@@ -407,7 +419,7 @@ it('takes a redirect chain that left the site for a host serving a challenge as 
     const result = await crawlWebsite('fixture.example', new AbortController().signal, {
       robots: async () => ({ status: 404, text: '' }),
       response: async raw => ({ status: 301, headers: { location: `http://www.fixture.example${path(raw)}` }, body: Buffer.alloc(0) }),
-    }, { hostResolverRules: `MAP www.fixture.example 127.0.0.1:${port},MAP newfirm.example 127.0.0.1:${port}`, seedOnly: true });
+    }, { proxyTargets: async host => { if (['www.fixture.example', 'newfirm.example'].includes(host)) return [{ address: '127.0.0.1', port }]; throw new Error('Unsafe'); }, seedOnly: true });
     expect(result.pages).toEqual([]);
     expect(result.issues?.filter(issue => issue.scope === 'page')).toEqual([
       { url: 'https://fixture.example/', code: 'OFF_SITE_REDIRECT', status: 503, detail: 'newfirm.example', scope: 'page' }]);

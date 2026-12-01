@@ -1,6 +1,7 @@
 import { chromium } from 'playwright';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fetchPublicResponse } from './network.js';
+import { browserEnv, publicTargets, startBrowserProxy, type ProxyTargets } from './browser-proxy.js';
 import { GROUP_PAGE_LIMITS, canonicalUrl, pagePriority, sitemapSeeds } from './crawl-order.js';
 import { readSitemap } from './sitemap-reader.js';
 import { USER_AGENT, createRobotsCache, fetchRobotsText, robotsPolicy, type RobotsCache, type RobotsFetch,
@@ -142,10 +143,10 @@ export async function crawlWebsite(domainOrUrl: string, parent: AbortSignal,
   /** The scan's robots cache. Without one the rules are fetched for this crawl alone. */
   robots?: RobotsCache;
   /**
-   * Tests only: Chromium's --host-resolver-rules. The browser follows a redirect with its own network stack, so a
-   * test maps the fixture's www host to a loopback server to stand for the site behind the redirect.
+   * Where the browser's own requests may connect (see `startBrowserProxy`). Tests only: a test maps the fixture's www host
+   * to a loopback server to stand for the site behind a redirect the browser follows by itself.
    */
-  hostResolverRules?: string;
+  proxyTargets?: ProxyTargets;
 } = {}): Promise<CrawlResult> {
   const supplied = /^[a-z]+:\/\//i.test(domainOrUrl) ? new URL(domainOrUrl) : new URL(`https://${domainOrUrl}/`);
   const domain = supplied.hostname.replace(/^www\./, '');
@@ -160,8 +161,19 @@ export async function crawlWebsite(domainOrUrl: string, parent: AbortSignal,
   const issues: CrawlIssue[] = [];
   let partial = false;
   let sitemap: SitemapSeedOutcome | undefined;
-  const browser = await chromium.launch({ headless: true, timeout: 10_000,
-    args: options.hostResolverRules ? [`--host-resolver-rules=${options.hostResolverRules}`] : [] });
+  // The browser reaches the network only through the checking proxy, and resolves no name itself: a redirect hop it
+  // follows on its own is checked like any request the handler fetches (the security review of 2026-12-01).
+  const proxy = await startBrowserProxy(options.proxyTargets ?? publicTargets, (target, reason) =>
+    issues.push({ url: target, code: 'REQUEST_FAILED', status: null, scope: 'request', detail: `Refused: ${reason}`.slice(0, 200) }));
+  let browser: import('playwright').Browser;
+  try {
+    browser = await chromium.launch({ headless: true, timeout: 10_000, env: browserEnv(),
+      proxy: { server: proxy.server },
+      args: ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1'] });
+  } catch (error) {
+    await proxy.close();
+    throw error;
+  }
   const abort = () => { void browser.close().catch(() => {}); };
   signal.addEventListener('abort', abort, { once: true });
   try {
@@ -428,5 +440,6 @@ export async function crawlWebsite(domainOrUrl: string, parent: AbortSignal,
   } finally {
     signal.removeEventListener('abort', abort);
     await browser.close().catch(() => {});
+    await proxy.close();
   }
 }

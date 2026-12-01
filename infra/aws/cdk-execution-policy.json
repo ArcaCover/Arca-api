@@ -6,7 +6,11 @@
       "Effect": "Allow",
       "Action": "ec2:*",
       "Resource": "*",
-      "Condition": { "StringEquals": { "aws:RequestedRegion": "us-east-1" } }
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "us-east-1"
+        }
+      }
     },
     {
       "Sid": "LatestAmazonLinuxImage",
@@ -29,22 +33,39 @@
     {
       "Sid": "ListRepositories",
       "Effect": "Allow",
-      "Action": ["ecr:DescribeRepositories", "ecr:CreateRepository"],
+      "Action": [
+        "ecr:DescribeRepositories",
+        "ecr:CreateRepository"
+      ],
       "Resource": "*"
     },
     {
       "Sid": "StackRolesProfilesAndGithubOidc",
       "Effect": "Allow",
       "Action": [
-        "iam:CreateRole", "iam:DeleteRole", "iam:GetRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy",
-        "iam:TagRole", "iam:UntagRole", "iam:ListRoleTags",
-        "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:GetRolePolicy",
-        "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies",
-        "iam:CreateInstanceProfile", "iam:DeleteInstanceProfile", "iam:GetInstanceProfile",
-        "iam:AddRoleToInstanceProfile", "iam:RemoveRoleFromInstanceProfile",
-        "iam:CreateOpenIDConnectProvider", "iam:DeleteOpenIDConnectProvider", "iam:GetOpenIDConnectProvider",
-        "iam:UpdateOpenIDConnectProviderThumbprint", "iam:AddClientIDToOpenIDConnectProvider",
-        "iam:RemoveClientIDFromOpenIDConnectProvider", "iam:TagOpenIDConnectProvider", "iam:UntagOpenIDConnectProvider"
+        "iam:DeleteRole",
+        "iam:GetRole",
+        "iam:UpdateRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:TagRole",
+        "iam:UntagRole",
+        "iam:ListRoleTags",
+        "iam:GetRolePolicy",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRolePolicies",
+        "iam:CreateInstanceProfile",
+        "iam:DeleteInstanceProfile",
+        "iam:GetInstanceProfile",
+        "iam:AddRoleToInstanceProfile",
+        "iam:RemoveRoleFromInstanceProfile",
+        "iam:CreateOpenIDConnectProvider",
+        "iam:DeleteOpenIDConnectProvider",
+        "iam:GetOpenIDConnectProvider",
+        "iam:UpdateOpenIDConnectProviderThumbprint",
+        "iam:AddClientIDToOpenIDConnectProvider",
+        "iam:RemoveClientIDFromOpenIDConnectProvider",
+        "iam:TagOpenIDConnectProvider",
+        "iam:UntagOpenIDConnectProvider"
       ],
       "Resource": [
         "arn:aws:iam::194633188202:role/ArcaDemoStack-*",
@@ -54,18 +75,62 @@
       ]
     },
     {
+      "Sid": "StackRolePermissionsOnlyUnderTheBoundary",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole",
+        "iam:PutRolePolicy",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:PutRolePermissionsBoundary"
+      ],
+      "Resource": [
+        "arn:aws:iam::194633188202:role/ArcaDemoStack-*",
+        "arn:aws:iam::194633188202:role/arca-github-deploy"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::194633188202:policy/ArcaStackRoleBoundary"
+        }
+      }
+    },
+    {
+      "Sid": "NeverLiftTheBoundary",
+      "Effect": "Deny",
+      "Action": [
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicy",
+        "iam:DeletePolicyVersion",
+        "iam:SetDefaultPolicyVersion"
+      ],
+      "Resource": [
+        "arn:aws:iam::194633188202:role/*",
+        "arn:aws:iam::194633188202:policy/ArcaStackRoleBoundary"
+      ]
+    },
+    {
       "Sid": "HandTheHostRoleToEc2Only",
       "Effect": "Allow",
       "Action": "iam:PassRole",
       "Resource": "arn:aws:iam::194633188202:role/ArcaDemoStack-*",
-      "Condition": { "StringEquals": { "iam:PassedToService": "ec2.amazonaws.com" } }
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ec2.amazonaws.com"
+        }
+      }
     },
     {
       "Sid": "AlarmActionsServiceLinkedRole",
       "Effect": "Allow",
       "Action": "iam:CreateServiceLinkedRole",
       "Resource": "*",
-      "Condition": { "StringEquals": { "iam:AWSServiceName": "events.amazonaws.com" } }
+      "Condition": {
+        "StringEquals": {
+          "iam:AWSServiceName": "events.amazonaws.com"
+        }
+      }
     },
     {
       "Sid": "AlertTopic",
@@ -77,8 +142,12 @@
       "Sid": "HostAlarms",
       "Effect": "Allow",
       "Action": [
-        "cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms",
-        "cloudwatch:TagResource", "cloudwatch:UntagResource", "cloudwatch:ListTagsForResource"
+        "cloudwatch:PutMetricAlarm",
+        "cloudwatch:DeleteAlarms",
+        "cloudwatch:DescribeAlarms",
+        "cloudwatch:TagResource",
+        "cloudwatch:UntagResource",
+        "cloudwatch:ListTagsForResource"
       ],
       "Resource": "arn:aws:cloudwatch:us-east-1:194633188202:alarm:ArcaDemoStack-*"
     },
@@ -101,8 +170,17 @@
       "Sid": "NeverBillingBudgetsOrAccount",
       "Effect": "Deny",
       "Action": [
-        "aws-portal:*", "billing:*", "budgets:*", "ce:*", "cur:*", "payments:*", "tax:*",
-        "invoicing:*", "freetier:*", "account:*", "organizations:*"
+        "aws-portal:*",
+        "billing:*",
+        "budgets:*",
+        "ce:*",
+        "cur:*",
+        "payments:*",
+        "tax:*",
+        "invoicing:*",
+        "freetier:*",
+        "account:*",
+        "organizations:*"
       ],
       "Resource": "*"
     }
