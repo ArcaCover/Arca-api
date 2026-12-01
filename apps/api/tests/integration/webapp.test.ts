@@ -721,6 +721,17 @@ describe('the webapp API in mock', () => {
     expect((await s.actionPlan(owner.token, org.id)).items).toEqual([expect.objectContaining({ key: own.key, status: 'done' })]);
   });
 
+  it('answers 429 after 30 invitations in a day, and an outsider cannot spend the organization\'s quota', async () => {
+    const s = await mockApp();
+    const { owner, org } = await s.ownedOrg();
+    const outsider = await s.ownedOrg('outsider@other.arca.example');
+    const invite = (token: string, index: number) =>
+      s.call('POST', `/orgs/${org.id}/invitations`, { token, body: { email: `person${index}@elsewhere.example`, role: 'viewer' } });
+    for (let index = 0; index < 5; index++) expect((await invite(outsider.owner.token, index)).status).toBe(404);
+    for (let index = 0; index < 30; index++) expect((await invite(owner.token, index)).status).toBe(201);
+    expect(await invite(owner.token, 30)).toEqual(failure(429, 'rate_limited'));
+  });
+
   it('owners and admins read the activity, paged, and never the email of ARCA staff', async () => {
     const s = await mockApp();
     const { owner, org } = await s.ownedOrg();

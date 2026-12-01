@@ -22,6 +22,10 @@ const ACCOUNT_DELETIONS_PER_USER = 3;
 // Checkout and the portal each open a Stripe session; the return reads Stripe twice. Counted per organization (DN-13 §7.4).
 const BILLING_SESSIONS_PER_ORG = 10;
 const BILLING_SYNCS_PER_ORG = 30;
+// Each invitation mails a stranger from no-reply@arcacover.com, with a name the organization chose: counted per organization
+// over a day (DN-13 §7.4; missing until the security review of 2026-12-01 found invitations unlimited).
+const DAY_MS = 24 * HOUR_MS;
+const INVITATIONS_PER_ORG_PER_DAY = 30;
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 // A page of the audit log (DN-11 §4.3, §4.5): `before` is the seq the previous page ended on; a limit out of range is a 400.
@@ -35,9 +39,10 @@ const auditPage = (max: number, fallback: number) => z.object({
  * count requests. `clientIp` is the caller's address as the server resolved it; `limiter` is shared with the debug reset.
  */
 export function webappRoutes(deps: { service: WebappService; auth: AppAuth; clientIp?: (request: Request) => string;
-  limiter?: WindowLimiter; now?: () => number }): Hono {
+  limiter?: WindowLimiter; dailyLimiter?: WindowLimiter; now?: () => number }): Hono {
   const { service } = deps;
   const limiter = deps.limiter ?? new WindowLimiter(HOUR_MS, deps.now);
+  const dailyLimiter = deps.dailyLimiter ?? new WindowLimiter(DAY_MS, deps.now);
   const app = new Hono();
   for (const path of WEBAPP_PATHS) app.use(path, noStore);
   app.onError((error, c) => {
@@ -62,8 +67,8 @@ export function webappRoutes(deps: { service: WebappService; auth: AppAuth; clie
   }
   const signedIn = (handler: (c: Context, user: AppUser) => Promise<Response>) => async (c: Context) => handler(c, await user(c));
   /** Counts the request against every key it names; 429 with Retry-After once one of them is full. */
-  function limit(limits: ReadonlyArray<readonly [string, number]>) {
-    const { allowed, retryAfter } = limiter.check(limits);
+  function limit(limits: ReadonlyArray<readonly [string, number]>, window: WindowLimiter = limiter) {
+    const { allowed, retryAfter } = window.check(limits);
     if (!allowed) throw new WebappFailure('rate_limited', 'Too many requests; try again later', 429, retryAfter);
   }
   const platformAdmin = (handler: (c: Context, user: AppUser) => Promise<Response>) => signedIn(async (c, admin) => {
@@ -105,8 +110,13 @@ export function webappRoutes(deps: { service: WebappService; auth: AppAuth; clie
     const { org } = await service.authorize(me, param(c, 'id'), 'org.read', { payment: true });
     return c.json(await service.listMembers(org.id));
   }));
-  app.post('/orgs/:id/invitations', signedIn(async (c, me) =>
-    c.json(await service.invite(me, param(c, 'id'), await body(c, InviteRequest)), 201)));
+  app.post('/orgs/:id/invitations', signedIn(async (c, me) => {
+    const req = await body(c, InviteRequest);
+    // Counted only once the caller may invite, under the verified organization: an outsider cannot spend another's quota.
+    const { org } = await service.authorize(me, param(c, 'id'), 'members.invite', { payment: true });
+    limit([[`invitations:${org.id}`, INVITATIONS_PER_ORG_PER_DAY]], dailyLimiter);
+    return c.json(await service.invite(me, org.id, req), 201);
+  }));
   app.delete('/orgs/:id/invitations/:invitationId', signedIn(async (c, me) => {
     await service.revokeInvitation(me, param(c, 'id'), param(c, 'invitationId'));
     return c.body(null, 204);

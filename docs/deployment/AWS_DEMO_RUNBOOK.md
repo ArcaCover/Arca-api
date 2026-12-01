@@ -60,6 +60,32 @@ npx cdk bootstrap aws://194633188202/us-east-1 \
 If the stack later needs a new kind of resource, extend `cdk-execution-policy.json` and update the
 policy's version with an administrator before deploying.
 
+### 1.1 The role boundary (once, administrator; the security review of 2026-12-01)
+
+The execution policy can create the stack's roles, so without a cap a stack could create an administrator role for
+itself. Every role of the stack now carries the permissions boundary `ArcaStackRoleBoundary`
+(`infra/aws/stack-role-boundary.json`), and the execution policy only lets a role be created or changed under it. Order
+matters: the boundary first, then the policy, then the deploy that attaches the boundary to the existing roles.
+
+```bash
+aws iam create-policy --policy-name ArcaStackRoleBoundary \
+  --policy-document file://infra/aws/stack-role-boundary.json
+aws iam create-policy-version --policy-arn arn:aws:iam::194633188202:policy/ArcaCdkExecution \
+  --policy-document file://infra/aws/cdk-execution-policy.json --set-as-default
+cd infra/aws && npx cdk deploy -c alertEmails=first@example.com,second@example.com
+```
+
+A role that later needs another action needs it in the boundary too (an administrator updates it): the effective
+permissions are what both allow.
+
+### 1.2 Who hears the alarms
+
+`cdk deploy` subscribes every `alertEmails` address to the host alerts and to the scan spend alerts
+(`SpendAlertTopic`: a day of scans past `SPEND_ALERT_APIFY_USD_PER_DAY` or `SPEND_ALERT_OPENAI_TOKENS_PER_DAY` in
+`deploy/production.env`; an alert, never a limit). Each address gets one email from AWS and must confirm it: an
+unconfirmed subscription expires after three days and the alarm then reaches nobody. Check with
+`aws sns list-subscriptions-by-topic --topic-arn <arn>` (the stack outputs the ARNs).
+
 ## 2. Store the secrets
 
 Each value is typed without echo, so it stays out of the shell history:

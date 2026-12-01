@@ -7,11 +7,14 @@ import { normalizeDomain } from './domain-resolution.js';
 import { buildFirmIdentity, directoryScope } from './firm-identity.js';
 import type { ScanRepository } from '../repositories/types.js';
 import { ScanMeter, meterScan, scanCostLine } from './scan-cost.js';
+import type { SpendWatch } from './spend-alert.js';
 
 export class InProcessPipeline implements Layer1Pipeline {
   constructor(private readonly deps: {
     website: WebsiteSource; bar: DirectorySource; avvo: DirectorySource; repository: ScanRepository;
     timeoutMs?: number; now?: () => number;
+    /** Tells the admins when a day of scans spends past a threshold; it never refuses a scan. */
+    spendWatch?: SpendWatch;
   }) {}
   async run(input: { scanId: string; canonicalDomain: string; email: string }): Promise<PipelineResult> {
     if (!input.canonicalDomain || normalizeDomain(input.canonicalDomain) !== input.canonicalDomain) {
@@ -27,7 +30,9 @@ export class InProcessPipeline implements Layer1Pipeline {
     } finally {
       // One line per pipeline run, whichever way it ended (DN-12 §5.4). A scan served from the cache runs no
       // pipeline and leaves none. A source the deadline cut off is counted up to this moment.
-      console.log(scanCostLine({ scanId: input.scanId, status, durationMs: Math.max(0, now() - start) }, meter.cost()));
+      const cost = meter.cost();
+      console.log(scanCostLine({ scanId: input.scanId, status, durationMs: Math.max(0, now() - start) }, cost));
+      void this.deps.spendWatch?.record(cost);
     }
   }
   private async execute(input: { scanId: string; canonicalDomain: string; email: string }): Promise<PipelineResult> {

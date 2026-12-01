@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
-import { API_LOG_GROUP_NAME, ArcaDemoStack, BILLING_ALARMS, HOST_AMI_ID } from './arca-demo-stack.js';
+import { API_LOG_GROUP_NAME, ArcaDemoStack, BILLING_ALARMS, HOST_AMI_ID, SPEND_ALARMS, STACK_ROLE_BOUNDARY } from './arca-demo-stack.js';
 
 const template = () => Template.fromStack(new ArcaDemoStack(new cdk.App(), 'TestStack', {
   env: { account: '111111111111', region: 'us-east-1' },
@@ -22,8 +22,33 @@ describe('AWS demo infrastructure', () => {
       BlockDeviceMappings: Match.arrayWith([Match.objectLike({ Ebs: Match.objectLike({ Encrypted: true }) })]),
     });
     output.hasResourceProperties('AWS::EC2::LaunchTemplate', {
-      LaunchTemplateData: { MetadataOptions: { HttpTokens: 'required' } },
+      // One hop: a container (the crawler's Chromium) cannot reach the host role's credentials.
+      LaunchTemplateData: { MetadataOptions: { HttpTokens: 'required', HttpPutResponseHopLimit: 1 } },
     });
+  });
+
+  it('mails the admins when a day of scans spends past a threshold, from the spend lines of the API', () => {
+    const output = template();
+    output.hasResourceProperties('AWS::SNS::Topic', { DisplayName: 'ARCA scan spend alerts (API logs)' });
+    for (const alarm of SPEND_ALARMS) {
+      output.hasResourceProperties('AWS::Logs::MetricFilter', { FilterPattern: alarm.terms.map(term => `"${term}"`).join(' '),
+        MetricTransformations: [Match.objectLike({ MetricName: alarm.metricName, MetricNamespace: 'ARCA/Spend' })] });
+    }
+    output.resourceCountIs('AWS::SNS::Subscription', 4);
+  });
+
+  it('caps every role of the stack with the boundary that the execution policy requires', () => {
+    const output = template();
+    const roles = Object.values(output.findResources('AWS::IAM::Role'));
+    expect(roles.length).toBeGreaterThan(0);
+    for (const role of roles) expect(JSON.stringify(role.Properties.PermissionsBoundary)).toContain(`:policy/${STACK_ROLE_BOUNDARY}`);
+    const execution = JSON.parse(readFileSync(new URL('../cdk-execution-policy.json', import.meta.url), 'utf8')) as
+      { Statement: Array<{ Effect: string; Action: string | string[]; Condition?: Record<string, Record<string, string>> }> };
+    for (const action of ['iam:CreateRole', 'iam:PutRolePolicy', 'iam:AttachRolePolicy']) {
+      const allows = execution.Statement.filter(statement => statement.Effect === 'Allow' && [statement.Action].flat().includes(action));
+      expect(allows).toHaveLength(1);
+      expect(allows[0]!.Condition?.StringEquals?.['iam:PermissionsBoundary']).toMatch(new RegExp(`:policy/${STACK_ROLE_BOUNDARY}$`));
+    }
   });
 
   it('pins the host image, so a newer Amazon Linux release never replaces the host on a deploy', () => {
@@ -87,7 +112,7 @@ describe('AWS demo infrastructure', () => {
 
   it('alerts both addresses and recovers the host on failed status checks', () => {
     const output = template();
-    output.resourceCountIs('AWS::SNS::Subscription', 2);
+    output.resourceCountIs('AWS::SNS::Subscription', 4);
     output.hasResourceProperties('AWS::SNS::Subscription', { Protocol: 'email', Endpoint: 'ops@example.com' });
     const alarms = Object.values(output.findResources('AWS::CloudWatch::Alarm'));
     const byMetric = (name: string) => JSON.stringify(alarms.find(alarm => alarm.Properties.MetricName === name));
@@ -137,7 +162,7 @@ describe('AWS demo infrastructure', () => {
       const filters = Object.values(output.findResources('AWS::Logs::MetricFilter')).map(filter => ({
         pattern: filter.Properties.FilterPattern as string,
         metric: (filter.Properties.MetricTransformations as Array<{ MetricNamespace: string; MetricName: string; MetricValue: string }>)[0]!,
-      }));
+      })).filter(filter => filter.metric.MetricNamespace !== 'ARCA/Spend');
       for (const filter of filters) expect(filter.metric).toMatchObject({ MetricNamespace: 'ARCA/Billing', MetricValue: '1' });
       const metricOf = Object.fromEntries(BILLING_ALARMS.map(alarm => [alarm.id, alarm.metricName]));
       for (const [line, alarm] of LINES) {
@@ -153,7 +178,7 @@ describe('AWS demo infrastructure', () => {
       expect(billingTopic).toBeDefined();
       // The two email subscriptions are the host alerts'; nobody is subscribed to the billing topic until the founder does it.
       const subscriptions = Object.values(output.findResources('AWS::SNS::Subscription'));
-      expect(subscriptions).toHaveLength(2);
+      expect(subscriptions).toHaveLength(4);
       for (const subscription of subscriptions) expect(JSON.stringify(subscription.Properties.TopicArn)).not.toContain(billingTopic);
       const alarms = Object.values(output.findResources('AWS::CloudWatch::Alarm')).filter(alarm => alarm.Properties.Namespace === 'ARCA/Billing');
       expect(alarms.map(alarm => alarm.Properties.MetricName).sort()).toEqual(BILLING_ALARMS.map(alarm => alarm.metricName).sort());
