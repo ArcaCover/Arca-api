@@ -1,48 +1,32 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { can, canManageMember, hasPaidAccess, type ActionItemView, type ActionPlanResponse, type ActionStatus, type ActivityEventView,
+import { can, canManageMember, hasPaidAccess, type ActionItemView, type ActionPlanResponse, type ActivityEventView,
   type ActivityPage, type AdminAuditPage, type AdminMetricsView, type AdminOrgDetailView, type AdminOrgView, type AnalysisView,
-  type AssessmentResult, type AuditActorKind, type BillingView, type ClaimResponse, type CreateActionRequest, type CreateOrgWithProfileRequest,
+  type AuditActorKind, type BillingView, type ClaimResponse, type CreateActionRequest, type CreateOrgWithProfileRequest,
   type DeletionRequestView, type EmbeddedCheckoutResponse, type EnrollRequest, type EnrollResponse, type OrgProfileInput,
-  type InvitationView, type InviteRequest, type Layer1Result, type MeResponse, type MemberView, type OrgView, type Permission, type PlanView,
+  type InvitationView, type InviteRequest, type MeResponse, type MemberView, type OrgView, type Permission, type PlanView,
   type Role, type UpdateActionRequest, type UpdatePlanRequest } from '@arca/contracts';
 import { underwriting } from '@arca/questions';
 import type { AssessmentRepository } from '../assessment/repository.js';
 import { verifySessionToken } from '../auth/session-token.js';
 import type { ScanRecord, ScanRepository } from '../repositories/types.js';
+import { ActionPlanService } from './action-plan.js';
+import { AuditTrail } from './audit-trail.js';
 import type { AppUser } from './auth.js';
 import { AuthAdminUnavailable, type AuthAdmin } from './auth-admin.js';
 import { BillingUnavailable, type BillingEvent, type BillingProvider, type CustomerDetails } from './billing.js';
 import { BillingEvents, type ReconcileReport, type WebhookOutcome } from './billing-events.js';
+import { asUuid, isFinished, iso, type FinishedScan } from './common.js';
+import { CONFLICTS, fail, orConflict } from './failure.js';
+import { OrgAccess } from './org-access.js';
 import { catalogIdsOf, catalogModeOf, catalogPatchOf } from './plans.js';
-import { IneligibleAssignee, MAX_CUSTOM_ACTIONS, MemberChangeRefused, WebappConflict, type ActionPatch, type AuditActor, type AuditRecord,
-  type BillingApplyOutcome, type CheckoutSessionRecord, type CheckoutUiMode, type CustomActionRecord,
+import { MemberChangeRefused, WebappConflict, type AuditActor, type AuditRecord,
+  type BillingApplyOutcome, type CheckoutSessionRecord, type CheckoutUiMode,
   type DeletionRequestRecord, type InvitationRecord, type MembershipRecord, type OrgAnalysisRecord, type OrganizationRecord, type OrgProfileRecord,
-  type PlanRecord, type WebappConflictReason, type WebappRepository } from './types.js';
+  type PlanRecord, type WebappRepository } from './types.js';
 
-const STATUS = { invalid_request: 400, unauthorized: 401, payment_required: 402, forbidden: 403, not_found: 404, conflict: 409, gone: 410,
-  rate_limited: 429, billing_unavailable: 502, auth_unavailable: 503 } as const;
-type FailureCode = keyof typeof STATUS;
+// Where they were before the split: the routes and the tests import them from here.
+export { WebappFailure, type FailureCode } from './failure.js';
 
-export class WebappFailure extends Error {
-  /** `retryAfter`, in seconds, goes out as the Retry-After header of a 429. */
-  constructor(readonly code: FailureCode, message: string, readonly status: (typeof STATUS)[FailureCode], readonly retryAfter?: number) {
-    super(message);
-    this.name = 'WebappFailure';
-  }
-}
-const fail = (code: FailureCode, message: string) => new WebappFailure(code, message, STATUS[code]);
-
-const CONFLICTS: Record<WebappConflictReason, string> = {
-  scan_claimed: 'This analysis already belongs to an organization',
-  last_owner: 'An organization always keeps at least one owner',
-  already_member: 'This user already belongs to the organization',
-  already_invited: 'This email already has a pending invitation',
-  deletion_pending: 'A deletion request is already pending',
-  action_limit: `An organization keeps at most ${MAX_CUSTOM_ACTIONS} actions of its own`,
-  already_reviewed: 'This deletion request was already reviewed',
-  invitation_closed: 'This invitation is no longer valid',
-  sole_owner: 'You are the only owner of an organization: make someone else an owner or request its deletion first',
-};
 // One answer for every claim or invitation POST /auth/enroll cannot use (DN-13 §4.2): unknown, expired, spent, revoked, accepted, or
 // of a deleted organization. The request names no email, so none is revealed either way.
 const ENROLL_REFUSED = 'This link is no longer valid; start again from your results or ask for a new invitation';
@@ -51,22 +35,6 @@ const ALREADY_PAID = 'This organization is already paid; use billing/portal';
 async function orUnavailable<T>(work: Promise<T>): Promise<T> {
   try { return await work; } catch (error) {
     if (error instanceof BillingUnavailable) throw fail('billing_unavailable', 'Payments are unavailable right now; try again in a minute');
-    throw error;
-  }
-}
-/** The rules the repository enforces atomically come back as a 409. */
-async function orConflict<T>(write: Promise<T>): Promise<T> {
-  try { return await write; } catch (error) {
-    if (error instanceof WebappConflict) throw fail('conflict', CONFLICTS[error.reason]);
-    throw error;
-  }
-}
-// One answer whether the user exists or not, from the service's early check and from the write's own (DN-11 D11).
-const ASSIGNEE_REFUSED = 'The assignee must be a member of the organization who can update actions';
-/** The write checks the assignee again, against their role at that moment: a race the early check lost is the same 400. */
-async function orIneligible<T>(write: Promise<T>): Promise<T> {
-  try { return await write; } catch (error) {
-    if (error instanceof IneligibleAssignee) throw fail('invalid_request', ASSIGNEE_REFUSED);
     throw error;
   }
 }
@@ -95,11 +63,6 @@ const secretToken = () => randomBytes(32).toString('base64url');
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const sameEmail = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-type FinishedScan = ScanRecord & { status: 'COMPLETED' | 'PARTIAL'; result: Layer1Result };
-const isFinished = (scan: ScanRecord): scan is FinishedScan => (scan.status === 'COMPLETED' || scan.status === 'PARTIAL') && scan.result !== null;
-
-// The store may print a timestamp its own way (Postgres: '2026-10-25 12:00:00+00'); the contract wants ISO with Z.
-const iso = (value: string) => new Date(value).toISOString();
 const planView = (plan: PlanRecord): PlanView => ({ code: plan.code, name: plan.name, amountCents: plan.amount_cents, currency: plan.currency,
   interval: plan.interval });
 const invitationView = (invitation: InvitationRecord): InvitationView => ({ id: invitation.id, email: invitation.email, role: invitation.role,
@@ -107,48 +70,6 @@ const invitationView = (invitation: InvitationRecord): InvitationView => ({ id: 
 const deletionView = (request: DeletionRequestRecord): DeletionRequestView => ({ id: request.id, orgId: request.org_id, reason: request.reason,
   status: request.status, requestedAt: iso(request.created_at), reviewedAt: request.reviewed_at && iso(request.reviewed_at),
   reviewNote: request.review_note });
-
-// The action plan (DN-11 §4.2).
-const ACTION_WRITES_PER_MINUTE = 60;
-type ActionItem = AssessmentResult['actionPlan'][number];
-type Tracked = { status: ActionStatus; assignee_user_id: string | null; due_date: string | null };
-const TRACKED_FIELDS = ['status', 'assignee_user_id', 'due_date'] as const satisfies ReadonlyArray<keyof Tracked>;
-const UNTOUCHED: Tracked = { status: 'todo', assignee_user_id: null, due_date: null };
-
-// Public keys, split on their first two dots: `a.<scanId>.<actionKey>`, where the action key may hold more dots (improve:D1.1),
-// and `c.<uuid>`. Anything else names no action. The uuid is checked here, so a SQL store never sees a malformed one.
-const SCAN_ID = /^sc_[a-zA-Z0-9]+$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-type ParsedKey = { source: 'assessment'; scanId: string; actionKey: string } | { source: 'custom'; id: string };
-function parseActionKey(key: string): ParsedKey | null {
-  const [kind, head, ...rest] = key.split('.');
-  if (kind === 'a' && head !== undefined && SCAN_ID.test(head) && rest.join('.') !== '') {
-    return { source: 'assessment', scanId: head, actionKey: rest.join('.') };
-  }
-  if (kind === 'c' && head !== undefined && rest.length === 0 && UUID.test(head)) return { source: 'custom', id: head.toLowerCase() };
-  return null;
-}
-/**
- * An id the store keeps in a uuid column (an organization, a user, an invitation, a deletion request), read the way Postgres reads
- * a uuid (any case), or null when it is not one. The store is never asked about anything else: its column would refuse the value
- * with an error instead of finding nothing. What follows a lookup uses the id the store returned.
- */
-const asUuid = (id: string) => UUID.test(id) ? id.toLowerCase() : null;
-const assessmentKey = (scanId: string, actionKey: string) => `a.${scanId}.${actionKey}`;
-const customKey = (id: string) => `c.${id}`;
-
-/** The current plan is the analysis whose assessment is completed and whose claim is the latest; the scan id breaks a tie. */
-type CurrentPlan = { analysis: OrgAnalysisRecord; scan: FinishedScan; actions: ActionItem[] };
-const laterClaim = (a: OrgAnalysisRecord, b: OrgAnalysisRecord) =>
-  Date.parse(a.claimed_at) > Date.parse(b.claimed_at) || (Date.parse(a.claimed_at) === Date.parse(b.claimed_at) && a.scan_id > b.scan_id);
-/** One action of the plan: an assessment action has a row only once something changed. */
-type PlanEntry = { source: 'assessment'; scanId: string; item: ActionItem; row: (Tracked & { updated_at: string }) | null }
-  | { source: 'custom'; row: CustomActionRecord };
-const entryKey = (entry: PlanEntry) => entry.source === 'assessment' ? assessmentKey(entry.scanId, entry.item.id) : customKey(entry.row.id);
-// What action.updated keeps of each side: the fields the change moved, in the contract's names.
-const CONTRACT_NAMES = { status: 'status', assignee_user_id: 'assigneeUserId', due_date: 'dueDate' } as const;
-const trackedData = (tracked: Tracked, fields: ReadonlyArray<keyof Tracked>) =>
-  Object.fromEntries(fields.map(field => [CONTRACT_NAMES[field], tracked[field]]));
 
 // The activity (DN-11 §4.3). The actions that only ARCA staff (from /admin/*) or the system ever perform. The views name their actor
 // by this kind, whatever the row stores, so a row written as a member's never shows a staff email; the role views migration
@@ -217,21 +138,31 @@ export type WebappServiceDeps = {
 /**
  * Every rule of the private webapp (DN-10, DN-11). The methods that receive the acting user check its permission and the
  * payment themselves; listAnalyses and listMembers receive only the organization, so their caller runs `authorize` first.
+ *
+ * A facade while the webapp is split into one service per domain: what has moved (access control, the action plan) is delegated
+ * to its own service, built here with only what it uses, so the routes and their tests do not change during the migration.
  */
 export class WebappService {
   private readonly repo: WebappRepository;
   private readonly appBaseUrl: string;
   private readonly now: () => number;
-  // When each user wrote to an action plan in the last minute. Per process, like the assessment's answer limit.
-  private readonly actionWrites = new Map<string, number[]>();
   // Stripe's events, the return from Checkout and the reconciliation, one organization at a time (DN-13 §6.5).
   private readonly billingEvents: BillingEvents;
+  private readonly auditTrail: AuditTrail;
+  private readonly access: OrgAccess;
+  private readonly actionPlan: ActionPlanService;
 
   constructor(private readonly deps: WebappServiceDeps) {
     this.repo = deps.repository;
     this.appBaseUrl = deps.appBaseUrl.replace(/\/+$/, '');
     this.now = deps.now ?? Date.now;
     this.billingEvents = new BillingEvents({ repository: deps.repository, billing: deps.billing, now: this.now });
+    const repo = deps.repository;
+    const clock = this.now;
+    this.auditTrail = new AuditTrail({ log: repo, clock, asSystem: deps.auditAsSystem });
+    this.access = new OrgAccess({ orgs: repo, members: repo, admins: repo, ensureProfile: user => this.ensureProfile(user) });
+    this.actionPlan = new ActionPlanService({ access: this.access, actions: repo, analyses: repo, members: repo, profiles: repo,
+      audit: this.auditTrail, scans: deps.scans, assessments: deps.assessments, clock });
   }
 
   /**
@@ -242,26 +173,15 @@ export class WebappService {
     return new WebappService({ ...this.deps, auditAsSystem: true });
   }
 
-  /**
-   * In this order, so an outsider learns nothing: not a member 404 (an id that is not a UUID included), deleted 410, role 403,
-   * unpaid 402. The caller goes on with `org.id`, the id as stored, whatever case the request used.
-   */
-  async authorize(user: AppUser, orgId: string, permission: Permission | null,
+  /** See OrgAccess.authorize. */
+  authorize(user: AppUser, orgId: string, permission: Permission | null,
     opts: { payment: boolean }): Promise<{ org: OrganizationRecord; role: Role }> {
-    const id = asUuid(orgId);
-    const membership = id && await this.repo.getMembership(id, user.userId);
-    const org = id && membership && await this.repo.getOrganization(id);
-    if (!membership || !org) throw fail('not_found', 'Organization not found');
-    if (org.deleted_at !== null) throw fail('gone', 'This organization was deleted');
-    if (permission && !can(membership.role, permission)) throw fail('forbidden', 'Your role does not allow this');
-    if (opts.payment && !hasPaidAccess(org.billing_status)) throw fail('payment_required', 'This organization has no active subscription');
-    return { org, role: membership.role };
+    return this.access.authorize(user, orgId, permission, opts);
   }
 
-  /** Also keeps the admin's profile, so ARCA's own audit can name who acted (DN-11 §4.5). */
-  async requirePlatformAdmin(user: AppUser): Promise<void> {
-    if (!(await this.repo.isPlatformAdmin(user.userId))) throw fail('forbidden', 'Only ARCA platform admins can do this');
-    await this.ensureProfile(user);
+  /** See OrgAccess.requirePlatformAdmin. */
+  requirePlatformAdmin(user: AppUser): Promise<void> {
+    return this.access.requirePlatformAdmin(user);
   }
 
   /** Step 1 of the claim (DN-10 §4.7): the results page trades its scan session token for a one-use ticket that outlives the magic link. */
@@ -666,90 +586,21 @@ export class WebappService {
     return deletionView(request);
   }
 
-  /** The current plan and the organization's own actions (DN-11 §4.2). An action of the assessment nobody touched reads as todo. */
-  async listActions(user: AppUser, orgId: string): Promise<ActionPlanResponse> {
-    const { org } = await this.authorize(user, orgId, 'org.read', { payment: true });
-    const { plan, entries } = await this.planEntries(org.id);
-    return { source: plan && { scanId: plan.scan.scan_id, domain: plan.scan.canonical_domain, claimedAt: iso(plan.analysis.claimed_at) },
-      items: await Promise.all(entries.map(entry => this.actionView(entry))) };
+  /** The action plan (DN-11 §4.2): see ActionPlanService. */
+  listActions(user: AppUser, orgId: string): Promise<ActionPlanResponse> {
+    return this.actionPlan.listActions(user, orgId);
   }
 
-  /**
-   * In a fixed order (DN-11 §4.2): the permission follows the fields sent, then the key, then the assignee. Sending the assignee or
-   * the due date, even as null, takes actions.assign for the whole request: nothing is applied in part. A request that changes
-   * nothing writes and audits nothing, and answers with the action as it is now.
-   */
-  async updateAction(user: AppUser, orgId: string, key: string, req: UpdateActionRequest): Promise<ActionItemView> {
-    const assigns = req.assigneeUserId !== undefined || req.dueDate !== undefined;
-    const { org } = await this.authorize(user, orgId, assigns ? 'actions.assign' : 'actions.update', { payment: true });
-    const target = await this.resolveAction(org.id, key);
-    // An early answer that spends no write slot; the write checks the assignee again, which settles a race with a role change.
-    if (typeof req.assigneeUserId === 'string') await this.requireAssignee(org.id, req.assigneeUserId);
-    const before: Tracked = target.row ?? UNTOUCHED;
-    // Only the fields sent that differ from what was read are written and audited. Another request may have changed the row since
-    // the read: writing nothing else leaves its change in place, and the audit names no change this request did not make.
-    const changes: Partial<Tracked> = {};
-    if (req.status !== undefined && req.status !== before.status) changes.status = req.status;
-    if (req.assigneeUserId !== undefined && req.assigneeUserId !== before.assignee_user_id) changes.assignee_user_id = req.assigneeUserId;
-    if (req.dueDate !== undefined && req.dueDate !== before.due_date) changes.due_date = req.dueDate;
-    const changed = TRACKED_FIELDS.filter(field => field in changes);
-    // What was read may be stale by now; read again rather than answer with it.
-    if (changed.length === 0) return this.actionView(await this.reread(org.id, target));
-    this.checkActionWrites(user.userId);
-    const at = this.timestamp();
-    const patch: ActionPatch = { ...changes, updated_by: user.userId, updated_at: at };
-    let row: Tracked;
-    let written: PlanEntry;
-    if (target.source === 'assessment') {
-      // The first change creates the row. A row that exists by now, from an earlier change or from a request that raced this one,
-      // only gets the patch.
-      const upserted = await orIneligible(this.repo.upsertAssessmentAction({ id: randomUUID(), org_id: org.id, source: 'assessment',
-        scan_id: target.scanId, action_key: target.item.id, title: null, detail: null, domain: null, ...UNTOUCHED, ...patch,
-        created_by: user.userId, created_at: at }, patch));
-      row = upserted;
-      written = { ...target, row: upserted };
-    } else {
-      const updated = await orIneligible(this.repo.updateAction(org.id, target.row.id, patch));
-      // Deleted by another request since it was read: nothing was written, so nothing is audited.
-      if (!updated) throw fail('not_found', 'Action not found');
-      if (updated.source !== 'custom') throw new Error('An action of the organization\'s own changed its source');
-      row = updated;
-      written = { source: 'custom', row: updated };
-    }
-    // Before is what this request read, after what its write left: the row as written, which may also hold another request's change.
-    const title = target.source === 'assessment' ? target.item.title : target.row.title;
-    await this.audit(user.userId, org.id, 'action.updated', entryKey(target), { title, before: trackedData(before, changed),
-      after: trackedData(row, changed) }, 'member');
-    return this.actionView(written);
+  updateAction(user: AppUser, orgId: string, key: string, req: UpdateActionRequest): Promise<ActionItemView> {
+    return this.actionPlan.updateAction(user, orgId, key, req);
   }
 
-  async createAction(user: AppUser, orgId: string, req: CreateActionRequest): Promise<ActionItemView> {
-    const { org } = await this.authorize(user, orgId, 'actions.assign', { payment: true });
-    // An early answer that spends no write slot; the repository enforces the cap with the insert, which settles a race.
-    if (await this.repo.countCustomActions(org.id) >= MAX_CUSTOM_ACTIONS) throw fail('conflict', CONFLICTS.action_limit);
-    this.checkActionWrites(user.userId);
-    const at = this.timestamp();
-    const action: CustomActionRecord = { id: randomUUID(), org_id: org.id, source: 'custom', scan_id: null, action_key: null,
-      title: req.title, detail: req.detail || null, domain: req.domain ?? null, ...UNTOUCHED, created_by: user.userId, created_at: at,
-      updated_by: user.userId, updated_at: at };
-    // Created unassigned today, but the store checks any assignee it is given; its refusal stays the 400, never a 500.
-    await orIneligible(orConflict(this.repo.createCustomAction(action)));
-    await this.audit(user.userId, org.id, 'action.created', customKey(action.id), { title: action.title }, 'member');
-    return this.actionView({ source: 'custom', row: action });
+  createAction(user: AppUser, orgId: string, req: CreateActionRequest): Promise<ActionItemView> {
+    return this.actionPlan.createAction(user, orgId, req);
   }
 
-  /** Only the organization's own actions are deleted; the assessment's only change status (DN-11 D13). */
-  async deleteAction(user: AppUser, orgId: string, key: string): Promise<void> {
-    const { org } = await this.authorize(user, orgId, 'actions.assign', { payment: true });
-    // Any assessment key gets the same answer, whatever plan it names, so the refusal says nothing about the plan.
-    if (key.startsWith('a.')) throw fail('invalid_request', 'An action of the assessment cannot be deleted, only its status changed');
-    const parsed = parseActionKey(key);
-    const action = parsed?.source === 'custom' ? await this.repo.getCustomAction(org.id, parsed.id) : null;
-    if (!action) throw fail('not_found', 'Action not found');
-    this.checkActionWrites(user.userId);
-    // Two deletions that race both find the action; only the one that deleted it audits.
-    if (!(await this.repo.deleteCustomAction(org.id, action.id))) throw fail('not_found', 'Action not found');
-    await this.audit(user.userId, org.id, 'action.deleted', customKey(action.id), { title: action.title }, 'member');
+  deleteAction(user: AppUser, orgId: string, key: string): Promise<void> {
+    return this.actionPlan.deleteAction(user, orgId, key);
   }
 
   /**
@@ -829,7 +680,7 @@ export class WebappService {
       organizations[org.billing_status]++;
       members += (await this.repo.listMembers(org.id)).length;
       analyses += (await this.repo.listAnalyses(org.id)).length;
-      for (const { row } of (await this.planEntries(org.id)).entries) actions[row?.status ?? 'todo']++;
+      for (const status of await this.actionPlan.statuses(org.id)) actions[status]++;
     }
     const pendingDeletionRequests = (await this.repo.listDeletionRequests()).filter(request => request.status === 'pending').length;
     return { organizations, members, analyses, pendingDeletionRequests, actions };
@@ -999,110 +850,15 @@ export class WebappService {
       last_org_id: current?.last_org_id ?? null, created_at: current?.created_at ?? this.timestamp() });
   }
 
-  /**
-   * Who acted is fixed here, at write time (DN-11 §4.3): `platform` for ARCA staff acting from /admin/*, `system` for a
-   * billing event or the seed, and `member` for everything a signed-in user does in an organization. Every call names the kind,
-   * with no default, so a new staff action cannot pass as a member's by leaving it out.
-   */
-  private async audit(actor: string | null, orgId: string | null, action: string, target: string, data: Record<string, unknown>,
-    actorKind: AuditActorKind) {
-    await this.repo.appendAudit({ id: randomUUID(), ...this.actor(actor, actorKind), org_id: orgId, action, target, data,
-      created_at: this.timestamp() });
+  /** See AuditTrail.record. */
+  private audit(actor: string | null, orgId: string | null, action: string, target: string, data: Record<string, unknown>,
+    actorKind: AuditActorKind): Promise<void> {
+    return this.auditTrail.record(actor, orgId, action, target, data, actorKind);
   }
 
-  /** Who an audit row names, the rows a store writes itself included: the mock seed's member actions are the system's. */
+  /** See AuditTrail.actor. */
   private actor(actor: string | null, actorKind: AuditActorKind): AuditActor {
-    const system = this.deps.auditAsSystem === true && actorKind === 'member';
-    return { actor_kind: system ? 'system' : actorKind, actor_user_id: system ? null : actor };
-  }
-
-  /** The analysis behind the current plan, or null when no analysis of the organization has a completed assessment. */
-  private async currentPlan(orgId: string): Promise<CurrentPlan | null> {
-    let current: CurrentPlan | null = null;
-    for (const analysis of await this.repo.listAnalyses(orgId)) {
-      // Read live: org_analyses.assessment_id is fixed at the claim and goes stale when the assessment is completed later.
-      const assessment = await this.deps.assessments.getByScan(analysis.scan_id);
-      if (assessment?.status !== 'COMPLETED' || !assessment.result) continue;
-      const scan = await this.deps.scans.get(analysis.scan_id);
-      if (!scan || !isFinished(scan)) continue;
-      if (!current || laterClaim(analysis, current.analysis)) current = { analysis, scan, actions: assessment.result.actionPlan };
-    }
-    return current;
-  }
-
-  /**
-   * The current plan's actions in the assessment's order, then the organization's own, oldest first. The rows of an older plan
-   * stay in the store but never show (D14).
-   */
-  private async planEntries(orgId: string): Promise<{ plan: CurrentPlan | null; entries: PlanEntry[] }> {
-    const [plan, rows] = await Promise.all([this.currentPlan(orgId), this.repo.listActions(orgId)]);
-    const entries: PlanEntry[] = (plan?.actions ?? []).map(item => ({ source: 'assessment', scanId: plan!.scan.scan_id, item,
-      row: rows.find(row => row.source === 'assessment' && row.scan_id === plan!.scan.scan_id && row.action_key === item.id) ?? null }));
-    for (const row of rows) if (row.source === 'custom') entries.push({ source: 'custom', row });
-    return { plan, entries };
-  }
-
-  /**
-   * A key names an action only within this organization's current plan or its own actions (DN-11 §4.2). Anything else, a key of
-   * another organization or of an older plan included, is not found.
-   */
-  private async resolveAction(orgId: string, key: string): Promise<PlanEntry> {
-    const parsed = parseActionKey(key);
-    const missing = () => fail('not_found', 'Action not found');
-    if (!parsed) throw missing();
-    if (parsed.source === 'custom') {
-      const row = await this.repo.getCustomAction(orgId, parsed.id);
-      if (!row) throw missing();
-      return { source: 'custom', row };
-    }
-    const plan = await this.currentPlan(orgId);
-    const item = plan?.scan.scan_id === parsed.scanId ? plan.actions.find(action => action.id === parsed.actionKey) : undefined;
-    if (!item) throw missing();
-    return { source: 'assessment', scanId: parsed.scanId, item, row: await this.repo.getAssessmentAction(orgId, parsed.scanId, item.id) };
-  }
-
-  /** Only someone who can mark an action may hold it (D11). One answer whether the user exists or not. */
-  private async requireAssignee(orgId: string, userId: string) {
-    const membership = await this.repo.getMembership(orgId, userId);
-    if (!membership || !can(membership.role, 'actions.update')) throw fail('invalid_request', ASSIGNEE_REFUSED);
-  }
-
-  /** The action as the store holds it now. An action of the organization's own deleted meanwhile is not found. */
-  private async reread(orgId: string, entry: PlanEntry): Promise<PlanEntry> {
-    if (entry.source === 'assessment') return { ...entry, row: await this.repo.getAssessmentAction(orgId, entry.scanId, entry.item.id) };
-    const row = await this.repo.getCustomAction(orgId, entry.row.id);
-    if (!row) throw fail('not_found', 'Action not found');
-    return { source: 'custom', row };
-  }
-
-  private async actionView(entry: PlanEntry): Promise<ActionItemView> {
-    const { row } = entry;
-    const tracking = { status: row?.status ?? 'todo', dueDate: row?.due_date ?? null, updatedAt: row ? iso(row.updated_at) : null,
-      assignee: row?.assignee_user_id ? { userId: row.assignee_user_id, email: await this.profileEmail(row.assignee_user_id) } : null };
-    return entry.source === 'assessment'
-      ? { key: entryKey(entry), source: 'assessment', title: entry.item.title, detail: entry.item.detail, domain: entry.item.domain,
-        pointsGain: entry.item.pointsGain, ...tracking }
-      : { key: entryKey(entry), source: 'custom', title: entry.row.title, detail: entry.row.detail, domain: entry.row.domain, pointsGain: null,
-        ...tracking };
-  }
-
-  /** At most 60 writes to action plans per user and minute (DN-11 §4.2). Each write takes its slot before it runs. */
-  private checkActionWrites(userId: string) {
-    const now = this.now();
-    for (const [key, hits] of this.actionWrites) {
-      const fresh = hits.filter(time => now - time < 60_000);
-      if (fresh.length) this.actionWrites.set(key, fresh); else this.actionWrites.delete(key);
-    }
-    const hits = this.actionWrites.get(userId) ?? [];
-    if (hits.length >= ACTION_WRITES_PER_MINUTE) throw fail('rate_limited', 'Too many changes to the action plan; try again in a minute');
-    this.actionWrites.set(userId, [...hits, now]);
-  }
-
-  /** An assignee is always a member, and every member has a profile. */
-  private async profileEmail(userId: string): Promise<string> {
-    const profile = await this.repo.getProfile(userId);
-    if (!profile?.email) throw new Error('Member without a profile');
-    return profile.email;
+    return this.auditTrail.actor(actor, actorKind);
   }
 
   /** Readable names for one page of the audit log, each looked up once. Whatever cannot be named is null. */
@@ -1114,14 +870,7 @@ export class WebappService {
     };
     const email = (userId: string) => once(`user:${userId}`, async () => (await this.repo.getProfile(userId))?.email ?? null);
     const org = (orgId: string) => once(`org:${orgId}`, async () => (await this.repo.getOrganization(orgId))?.name ?? null);
-    const actionTitle = async (orgId: string | null, key: string) => {
-      const parsed = parseActionKey(key);
-      if (!parsed || orgId === null) return null;
-      if (parsed.source === 'custom') return (await this.repo.getCustomAction(orgId, parsed.id))?.title ?? null;
-      // Any plan, not only the current one: an older action keeps its title in the log.
-      const assessment = await this.deps.assessments.getByScan(parsed.scanId);
-      return assessment?.result?.actionPlan.find(action => action.id === parsed.actionKey)?.title ?? null;
-    };
+    const actionTitle = async (orgId: string | null, key: string) => orgId === null ? null : this.actionPlan.titleOf(orgId, key);
     const target = async (row: AuditRecord): Promise<string | null> => {
       const { target } = row;
       if (target === null) return null;

@@ -12,6 +12,7 @@ import { MockAppAuth, type AppUser } from '../../src/webapp/auth.js';
 import { MockBillingProvider, type BillingEvent } from '../../src/webapp/billing.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
+import { FAILURE_STATUS } from '../../src/webapp/routes.js';
 import { WebappFailure, WebappService } from '../../src/webapp/service.js';
 import { IneligibleAssignee } from '../../src/webapp/types.js';
 import { fixtureResult } from '../fixtures/result.js';
@@ -48,10 +49,12 @@ function assessmentRecord(scanId: string, status: 'COMPLETED' | 'IN_PROGRESS', a
     completed_at: status === 'COMPLETED' ? iso(T0) : null, answer_write_count: 0 };
 }
 
-async function expectFailure(promise: Promise<unknown>, code: WebappFailure['code'], status: WebappFailure['status']) {
+/** The service answers in codes only; `status` is what the routes turn that code into (FAILURE_STATUS). */
+async function expectFailure(promise: Promise<unknown>, code: WebappFailure['code'], status: (typeof FAILURE_STATUS)[WebappFailure['code']]) {
   const error = await promise.then(() => null, (caught: unknown) => caught);
   expect(error).toBeInstanceOf(WebappFailure);
-  expect(error).toMatchObject({ code, status });
+  expect(error).toMatchObject({ code });
+  expect(FAILURE_STATUS[code]).toBe(status);
 }
 
 type ScanOptions = { email?: string; status?: ScanRecord['status']; assessment?: 'COMPLETED' | 'IN_PROGRESS'; actions?: ActionItem[];
@@ -372,7 +375,7 @@ describe('members', () => {
       hold.release();
       const error = await late;
       expect(error, target.email).toBeInstanceOf(WebappFailure);
-      expect(error, target.email).toMatchObject({ code: 'not_found', status: 404, message: 'Member not found' });
+      expect(error, target.email).toMatchObject({ code: 'not_found', message: 'Member not found' });
       expect(await roleOf(s, org.id, target.userId), target.email).toBeNull();
       expect((await auditSince(s, org.id, since)).map(record => [record.action, record.actor_user_id, record.target]), target.email)
         .toEqual([['member.removed', admin.userId, target.userId]]);
@@ -394,7 +397,7 @@ describe('members', () => {
       await hold.reached;
       await s.service.setRole(owner, org.id, member.userId, 'owner');
       hold.release();
-      expect(await late).toMatchObject({ code: 'forbidden', status: 403 });
+      expect(await late).toMatchObject({ code: 'forbidden' });
       expect(await roleOf(s, org.id, member.userId)).toBe('owner');
       expect((await auditSince(s, org.id, since)).map(row => [row.action, row.data])).toEqual([['member.role_changed', { from: 'member', to: 'owner' }]]);
       await s.service.setRole(owner, org.id, member.userId, 'member');
@@ -409,7 +412,7 @@ describe('members', () => {
     const results = await Promise.allSettled([s.service.revokeInvitation(owner, org.id, invitation.id),
       s.service.revokeInvitation(admin, org.id, invitation.id)]);
     expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
-    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'not_found', status: 404 } });
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'not_found' } });
     expect((await auditSince(s, org.id, since)).map(row => row.action)).toEqual(['invitation.revoked']);
   });
 
@@ -684,7 +687,7 @@ describe('deletion review races', () => {
     const results = await Promise.allSettled([s.service.reviewDeletion(first, request.id, 'approve'),
       s.service.reviewDeletion(second, request.id, 'reject')]);
     expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
-    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'conflict', status: 409 } });
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'conflict' } });
     const decided = (await s.repository.getDeletionRequest(request.id))!;
     expect((await s.repository.getOrganization(org.id))!.deleted_at).toBe(decided.status === 'approved' ? iso(T0) : null);
     expect((await s.repository.listAudit(org.id, { limit: 50 })).filter(row => row.action.startsWith('org.deletion_') && row.action !== 'org.deletion_requested')
@@ -906,7 +909,7 @@ describe('the action plan', () => {
     const messages = new Set<string>();
     for (const userId of [viewer.userId, outsider.userId, randomUUID()]) {
       const error = await s.service.updateAction(owner, org.id, A1, { assigneeUserId: userId }).then(() => null, (caught: unknown) => caught);
-      expect(error).toMatchObject({ code: 'invalid_request', status: 400 });
+      expect(error).toMatchObject({ code: 'invalid_request' });
       messages.add((error as Error).message);
     }
     // The same answer whether the user exists or not.
@@ -930,7 +933,7 @@ describe('the action plan', () => {
     const appendAudit = vi.spyOn(s.repository, 'appendAudit');
     const error = await s.service.createAction(owner, org.id, { title: 'Name an AI lead' }).then(() => null, (caught: unknown) => caught);
     expect(error).toBeInstanceOf(WebappFailure);
-    expect(error).toMatchObject({ code: 'invalid_request', status: 400, message: ASSIGNEE_REFUSED });
+    expect(error).toMatchObject({ code: 'invalid_request', message: ASSIGNEE_REFUSED });
     expect(appendAudit).not.toHaveBeenCalled();
   });
 
@@ -1045,7 +1048,7 @@ describe('the action plan', () => {
       s.service.createAction(who, org.id, { title: `Racing ${index}` })));
     expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled', 'rejected', 'rejected', 'rejected']);
     for (const result of results) {
-      if (result.status === 'rejected') expect(result.reason).toMatchObject({ code: 'conflict', status: 409 });
+      if (result.status === 'rejected') expect(result.reason).toMatchObject({ code: 'conflict' });
     }
     expect(await s.repository.countCustomActions(org.id)).toBe(100);
     expect(appendAudit.mock.calls.map(([record]) => record.action)).toEqual(['action.created', 'action.created']);
@@ -1174,7 +1177,7 @@ describe('the action plan under requests that race', () => {
       hold.release();
       const error = await assigning;
       expect(error, key).toBeInstanceOf(WebappFailure);
-      expect(error, key).toMatchObject({ code: 'invalid_request', status: 400, message: ASSIGNEE_REFUSED });
+      expect(error, key).toMatchObject({ code: 'invalid_request', message: ASSIGNEE_REFUSED });
       expect((await r.service.listActions(r.owner, r.org.id)).items.find(item => item.key === key)?.assignee, key).toBeNull();
       expect(appendAudit.mock.calls.map(([record]) => record.action), key).not.toContain('action.updated');
     }
@@ -1200,7 +1203,7 @@ describe('the action plan under requests that race', () => {
       hold.release();
       const error = await late;
       expect(error, `request ${index}`).toBeInstanceOf(WebappFailure);
-      expect(error, `request ${index}`).toMatchObject({ code: 'not_found', status: 404, message: 'Action not found' });
+      expect(error, `request ${index}`).toMatchObject({ code: 'not_found', message: 'Action not found' });
       expect(appendAudit.mock.calls.map(([record]) => [record.action, record.actor_user_id]), `request ${index}`)
         .toEqual([['action.deleted', r.owner.userId]]);
     }
