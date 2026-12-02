@@ -7,7 +7,7 @@ import { AttachAnalysisRequest, BillingSyncRequest, CheckoutSessionRequest, Crea
 import { WindowLimiter } from '../http/rate-limit.js';
 import { AuthUnavailable, type AppAuth, type AppUser } from './auth.js';
 import { WebhookRejected } from './billing-events.js';
-import { WebappFailure, type WebappService } from './service.js';
+import { WebappFailure, type FailureCode, type WebappService } from './service.js';
 
 // Every path the private webapp answers on (DN-10 §4.7, DN-11 §4.9, DN-13 §7.2). Production answers 501 on all of them unless
 // WEBAPP_ENABLED=true.
@@ -27,6 +27,10 @@ const BILLING_SYNCS_PER_ORG = 30;
 const DAY_MS = 24 * HOUR_MS;
 const INVITATIONS_PER_ORG_PER_DAY = 30;
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+
+/** The HTTP status of every way the webapp refuses a request: the services speak only in codes, and this is the one translation. */
+export const FAILURE_STATUS = { invalid_request: 400, unauthorized: 401, payment_required: 402, forbidden: 403, not_found: 404,
+  conflict: 409, gone: 410, rate_limited: 429, billing_unavailable: 502, auth_unavailable: 503 } as const satisfies Record<FailureCode, number>;
 
 // A page of the audit log (DN-11 §4.3, §4.5): `before` is the seq the previous page ended on; a limit out of range is a 400.
 const auditPage = (max: number, fallback: number) => z.object({
@@ -48,7 +52,7 @@ export function webappRoutes(deps: { service: WebappService; auth: AppAuth; clie
   app.onError((error, c) => {
     if (error instanceof WebappFailure) {
       if (error.retryAfter) c.header('Retry-After', String(error.retryAfter));
-      return c.json({ error: error.code, message: error.message }, error.status);
+      return c.json({ error: error.code, message: error.message }, FAILURE_STATUS[error.code]);
     }
     // The verifier holds no key yet (Supabase unreachable since the start): 503, never a 401 that would sign the user out.
     if (error instanceof AuthUnavailable) return c.json({ error: 'auth_unavailable', message: error.message }, 503);
@@ -61,7 +65,7 @@ export function webappRoutes(deps: { service: WebappService; auth: AppAuth; clie
   async function user(c: Context, options: { closed?: boolean } = {}): Promise<AppUser> {
     const token = /^Bearer\s+(.+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
     const verified = token ? await deps.auth.verify(token) : null;
-    if (!verified) throw new WebappFailure('unauthorized', 'Invalid or missing session token', 401);
+    if (!verified) throw new WebappFailure('unauthorized', 'Invalid or missing session token');
     if (!options.closed) await service.requireLiveAccount(verified);
     return verified;
   }
@@ -69,7 +73,7 @@ export function webappRoutes(deps: { service: WebappService; auth: AppAuth; clie
   /** Counts the request against every key it names; 429 with Retry-After once one of them is full. */
   function limit(limits: ReadonlyArray<readonly [string, number]>, window: WindowLimiter = limiter) {
     const { allowed, retryAfter } = window.check(limits);
-    if (!allowed) throw new WebappFailure('rate_limited', 'Too many requests; try again later', 429, retryAfter);
+    if (!allowed) throw new WebappFailure('rate_limited', 'Too many requests; try again later', retryAfter);
   }
   const platformAdmin = (handler: (c: Context, user: AppUser) => Promise<Response>) => signedIn(async (c, admin) => {
     await service.requirePlatformAdmin(admin);
@@ -216,13 +220,13 @@ async function body<T extends z.ZodTypeAny>(c: Context, schema: T, options: { op
   let value: unknown = null;
   try { value = options.optional && raw.trim() === '' ? {} : JSON.parse(raw); } catch { /* not JSON: refused below */ }
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new WebappFailure('invalid_request', 'The request body is not valid', 400);
+  if (!parsed.success) throw new WebappFailure('invalid_request', 'The request body is not valid');
   return parsed.data;
 }
 
 function query<T extends z.ZodTypeAny>(c: Context, schema: T): z.output<T> {
   const parsed = schema.safeParse(c.req.query());
-  if (!parsed.success) throw new WebappFailure('invalid_request', 'The query is not valid', 400);
+  if (!parsed.success) throw new WebappFailure('invalid_request', 'The query is not valid');
   return parsed.data;
 }
 

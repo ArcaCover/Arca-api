@@ -197,8 +197,16 @@ export class MemberChangeRefused extends Error {
  * The writes DN-13 §5.4 makes atomic write their own audit rows in the same step, naming the AuditActor they are given: setRole,
  * removeMember, acceptInvitation, revokeInvitation, reviewDeletionRequest, applyBillingState and, when asked, grantPlatformAdmin
  * and revokePlatformAdmin. The Supabase repository runs each as one RPC function (supabase/migrations/*_real_accounts_billing.sql).
+ *
+ * It is the sum of the small interfaces below, one per part of the webapp, so each service asks only for the part it uses; the
+ * adapters (in memory, Supabase) still implement the whole of it.
  */
-export interface WebappRepository {
+export interface WebappRepository extends ProfilesRepository, OrganizationsRepository, MembersRepository, InvitationsRepository,
+  AnalysesRepository, ClaimTicketsRepository, PlansRepository, BillingRepository, DeletionRequestsRepository, PlatformAdminsRepository,
+  ActionsRepository, AuditLog {}
+
+/** The user's profile and the closing of an account (DN-13 §4.5, §4.8). */
+export interface ProfilesRepository {
   /**
    * One profile per email, in any case, among the live ones: another user's email is refused with a plain Error. A closed account's
    * profile is never brought back: writing it is refused with a plain Error, so a request that raced DELETE /me fails instead.
@@ -216,6 +224,9 @@ export interface WebappRepository {
    * finds nothing left to do and keeps the first deletion time.
    */
   deleteAccount(userId: string, at: string): Promise<{ orgIds: string[] }>;
+}
+
+export interface OrganizationsRepository {
   /**
    * Atomic: the organization, its first owner, the claimed analysis and the firm profile (DN-13 §19) go in together or not at all
    * (`scan_claimed`). A profile of another organization is refused like a mismatched owner ('Invalid organization').
@@ -230,7 +241,9 @@ export interface WebappRepository {
   listOrganizationsForUser(userId: string): Promise<Array<{ org: OrganizationRecord; role: Role }>>;
   /** Every organization, deleted ones included. */
   listOrganizations(): Promise<OrganizationRecord[]>;
+}
 
+export interface MembersRepository {
   getMembership(orgId: string, userId: string): Promise<MembershipRecord | null>;
   listMembers(orgId: string): Promise<MembershipRecord[]>;
   /** `already_member` when the user already belongs to the organization. */
@@ -250,7 +263,9 @@ export interface WebappRepository {
    * when there was none to remove, as for the second of two removals that race.
    */
   removeMember(orgId: string, userId: string, change: MemberChange): Promise<Role | null>;
+}
 
+export interface InvitationsRepository {
   createInvitation(invitation: InvitationRecord): Promise<void>;
   /** Finds it whatever its state, so the caller can tell an accepted or revoked invitation from an unknown one. */
   findInvitationByHash(tokenHash: string): Promise<InvitationRecord | null>;
@@ -269,23 +284,34 @@ export interface WebappRepository {
    * the call that revoked it: the second of two revokes, or an invitation of another organization, writes nothing.
    */
   revokeInvitation(orgId: string, invitationId: string, at: string, actor: AuditActor, reason: 'reinvited' | null): Promise<boolean>;
+}
 
+/** The analyses an organization claimed (DN-10 §4.2). */
+export interface AnalysesRepository {
   /** `scan_claimed` when any organization already holds the scan. */
   claimAnalysis(analysis: OrgAnalysisRecord): Promise<void>;
   listAnalyses(orgId: string): Promise<OrgAnalysisRecord[]>;
   /** The claim of a scan, in whichever organization holds it, so a claim can be refused before any ticket is issued. */
   getAnalysisByScan(scanId: string): Promise<OrgAnalysisRecord | null>;
+}
 
+/** The one-use tickets of a claim (DN-10 §4.7). */
+export interface ClaimTicketsRepository {
   createClaimTicket(ticket: ClaimTicketRecord): Promise<void>;
   getClaimTicket(idHash: string): Promise<ClaimTicketRecord | null>;
   /** True only for the call that spends it; false when it was already used or does not exist. */
   markClaimTicketUsed(idHash: string, at: string): Promise<boolean>;
+}
 
+export interface PlansRepository {
   /** Every plan, inactive ones included: the public list filters on `active`. A Stripe price id belongs to one plan at most. */
   listPlans(): Promise<PlanRecord[]>;
   getPlan(code: string): Promise<PlanRecord | null>;
   updatePlan(code: string, patch: Partial<Omit<PlanRecord, 'code'>>): Promise<void>;
+}
 
+/** Subscriptions, Stripe's events, customers and Checkout sessions (DN-13 §6). */
+export interface BillingRepository {
   getSubscription(orgId: string): Promise<SubscriptionRecord | null>;
   upsertSubscription(subscription: SubscriptionRecord): Promise<void>;
   /** Moves `organizations.billing_status`, the value that gates access. The subscription row is written by upsertSubscription. */
@@ -328,7 +354,10 @@ export interface WebappRepository {
   addCheckoutSession(session: CheckoutSessionRecord, at: string): Promise<CheckoutSessionRecord>;
   /** Open or expired to complete, or open to expired. True when it changed the row; a completed session never changes again. */
   closeCheckoutSession(id: string, status: 'complete' | 'expired'): Promise<boolean>;
+}
 
+/** The deletion of an organization: a member's request and ARCA's review (DN-10 §4.5, §4.6). */
+export interface DeletionRequestsRepository {
   /** `deletion_pending` when the organization already has a pending request. */
   createDeletionRequest(request: DeletionRequestRecord): Promise<void>;
   getPendingDeletionRequest(orgId: string): Promise<DeletionRequestRecord | null>;
@@ -343,7 +372,10 @@ export interface WebappRepository {
     actor: AuditActor): Promise<void>;
   /** Idempotent: the first deletion time stays. */
   markOrganizationDeleted(orgId: string, at: string): Promise<void>;
+}
 
+/** ARCA's own staff (DN-11 §4.5). */
+export interface PlatformAdminsRepository {
   isPlatformAdmin(userId: string): Promise<boolean>;
   /**
    * True when it granted the role, false when the user already had it. With `audit`, `platform_admin.granted` is written in the
@@ -352,7 +384,10 @@ export interface WebappRepository {
   grantPlatformAdmin(userId: string, grantedBy: string | null, audit?: { actor: AuditActor; at: string }): Promise<boolean>;
   /** True when it took the role away; `platform_admin.revoked` as grantPlatformAdmin. */
   revokePlatformAdmin(userId: string, audit?: { actor: AuditActor; at: string }): Promise<boolean>;
+}
 
+/** The action plan (DN-11 §4.2). */
+export interface ActionsRepository {
   /** Every row of the organization, from both sources and every plan, oldest first: the caller picks the current plan. */
   listActions(orgId: string): Promise<OrgActionRecord[]>;
   /** Null for an id of another organization too: the organization is part of the lookup. */
@@ -382,7 +417,10 @@ export interface WebappRepository {
    * false when there was none to delete, as for the second of two deletions that race (in SQL, a delete whose rowCount is 0).
    */
   deleteCustomAction(orgId: string, id: string): Promise<boolean>;
+}
 
+/** The audit log (DN-11 §4.3). */
+export interface AuditLog {
   /** Append-only. */
   appendAudit(record: NewAuditRecord): Promise<void>;
   listAudit(orgId: string, page: AuditPageQuery): Promise<AuditRecord[]>;
