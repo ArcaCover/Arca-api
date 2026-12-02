@@ -6,10 +6,10 @@ import { InMemoryRepository } from '../../src/repositories/in-memory.js';
 import type { AppUser } from '../../src/webapp/auth.js';
 import { MockBillingProvider } from '../../src/webapp/billing.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
-import { MailingWebappService, invitationEmail } from '../../src/webapp/invitation-email.js';
+import { MailInvitationNotifier, invitationEmail } from '../../src/webapp/invitation-email.js';
 import { MemoryMailer, RESEND_EMAILS_URL, ResendMailer, SesMailer, type EmailMessage, type Mailer } from '../../src/webapp/mailer.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
-import { WebappFailure } from '../../src/webapp/service.js';
+import { WebappFailure, WebappService } from '../../src/webapp/service.js';
 
 const FROM = 'ARCA <no-reply@arcacover.com>';
 const APP = 'https://arcacover.com';
@@ -177,12 +177,13 @@ describe('the invitation email (DN-13 §4.6)', () => {
   });
 });
 
-describe('MailingWebappService', () => {
+describe('invitations sent through the MailInvitationNotifier', () => {
   const owner: AppUser = { userId: randomUUID(), email: 'owner@firm.com' };
   async function paidOrganization(mailer: Mailer) {
     const repository = new InMemoryWebappRepository(DEFAULT_PLANS);
-    const service = new MailingWebappService({ repository, scans: new InMemoryRepository(), assessments: new InMemoryAssessmentRepository(),
-      billing: new MockBillingProvider(APP), sessionSecret: 's'.repeat(40), appBaseUrl: `${APP}/`, now: () => T0 }, { mailer, from: FROM });
+    const service = new WebappService({ repository, scans: new InMemoryRepository(), assessments: new InMemoryAssessmentRepository(),
+      billing: new MockBillingProvider(APP), sessionSecret: 's'.repeat(40), appBaseUrl: `${APP}/`, now: () => T0,
+      notifier: new MailInvitationNotifier({ mailer, from: FROM }) });
     const orgId = randomUUID(), at = new Date(T0).toISOString();
     await repository.createOrganization({ id: orgId, name: 'Robust Law LLP', domain: 'robust.example', billing_status: 'active',
       deleted_at: null, created_by: owner.userId, created_at: at }, { org_id: orgId, user_id: owner.userId, role: 'owner', invited_by: null,
@@ -233,6 +234,15 @@ describe('MailingWebappService', () => {
     expect(logged).toContain('[mail] invitation');
     expect(logged).toContain(view.id);
     for (const secret of ['new@firm.com', 'owner@firm.com', view.inviteUrl!]) expect(logged).not.toContain(secret);
+  });
+
+  it('sends nothing for the mock seed, which acts as the system and accepts its own invitations', async () => {
+    const mailer = new MemoryMailer();
+    const { repository, service, orgId } = await paidOrganization(mailer);
+    const view = await service.asSystem().invite(owner, orgId, { email: 'new@firm.com', role: 'member' });
+    expect(view.inviteUrl).toBeDefined();
+    expect((await repository.listInvitations(orgId)).map(invitation => invitation.id)).toEqual([view.id]);
+    expect(mailer.sent).toEqual([]);
   });
 
   it('sends nothing when the invitation is refused', async () => {

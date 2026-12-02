@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { can, canManageMember, hasPaidAccess, type ActionItemView, type ActionPlanResponse,
+import { can, hasPaidAccess, type ActionItemView, type ActionPlanResponse,
   type ActivityPage, type AdminAuditPage, type AdminMetricsView, type AdminOrgDetailView, type AdminOrgView, type AnalysisView,
   type AuditActorKind, type BillingView, type ClaimResponse, type CreateActionRequest, type CreateOrgWithProfileRequest,
   type DeletionRequestView, type EmbeddedCheckoutResponse, type EnrollRequest, type EnrollResponse,
@@ -15,15 +14,15 @@ import type { AppUser } from './auth.js';
 import type { AuthAdmin } from './auth-admin.js';
 import { BillingUnavailable, type BillingEvent, type BillingProvider, type CustomerDetails } from './billing.js';
 import { BillingEvents, type ReconcileReport, type WebhookOutcome } from './billing-events.js';
-import { asUuid, deletionView, iso, sameEmail, secretToken, sha256 } from './common.js';
-import { CONFLICTS, fail, orConflict } from './failure.js';
+import { asUuid, deletionView, iso } from './common.js';
+import { fail, orConflict } from './failure.js';
+import { NO_INVITATION_NOTIFIER, type InvitationNotifier } from './invitation-email.js';
+import { MembershipService } from './memberships.js';
 import { OrgAccess } from './org-access.js';
 import { OrganizationService } from './organizations.js';
 import { catalogIdsOf, catalogModeOf, catalogPatchOf } from './plans.js';
-import { MemberChangeRefused, WebappConflict, type AuditActor,
-  type BillingApplyOutcome, type CheckoutSessionRecord, type CheckoutUiMode,
-  type InvitationRecord, type MembershipRecord, type OrganizationRecord, type OrgProfileRecord,
-  type PlanRecord, type WebappRepository } from './types.js';
+import type { AuditActor, BillingApplyOutcome, CheckoutSessionRecord, CheckoutUiMode, OrganizationRecord, OrgProfileRecord,
+  PlanRecord, WebappRepository } from './types.js';
 
 // Where they were before the split: the routes and the tests import them from here.
 export { WebappFailure, type FailureCode } from './failure.js';
@@ -49,12 +48,8 @@ const customerDetails = (org: OrganizationRecord, payer: AppUser, profile: OrgPr
 /** A Checkout session the organization may be sent to: Stripe's page (hosted) or the client secret ARCA's page mounts (embedded). */
 type OpenCheckout = { sessionId: string; url: string | null; clientSecret: string | null };
 
-const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
 const planView = (plan: PlanRecord): PlanView => ({ code: plan.code, name: plan.name, amountCents: plan.amount_cents, currency: plan.currency,
   interval: plan.interval });
-const invitationView = (invitation: InvitationRecord): InvitationView => ({ id: invitation.id, email: invitation.email, role: invitation.role,
-  expiresAt: iso(invitation.expires_at) });
 
 export type WebappServiceDeps = {
   repository: WebappRepository; scans: ScanRepository; assessments: AssessmentRepository; billing: BillingProvider;
@@ -67,6 +62,8 @@ export type WebappServiceDeps = {
   /** False for a scan that lives only in memory (an injected fault, DN-09 §5.5): it can never be claimed. */
   isDurableScan?: (scanId: string) => boolean;
   now?: () => number;
+  /** How each invitation reaches its invitee (DN-13 §4.6); none is told without one. */
+  notifier?: InvitationNotifier;
   /** Set only through asSystem(), for the mock demo seed. */
   auditAsSystem?: boolean;
 };
@@ -75,7 +72,7 @@ export type WebappServiceDeps = {
  * Every rule of the private webapp (DN-10, DN-11). The methods that receive the acting user check its permission and the
  * payment themselves; listAnalyses and listMembers receive only the organization, so their caller runs `authorize` first.
  *
- * A facade while the webapp is split into one service per domain: what has moved (access control, the action plan, organizations, accounts) is delegated
+ * A facade while the webapp is split into one service per domain: what has moved (access control, the action plan, organizations, accounts, memberships) is delegated
  * to its own service, built here with only what it uses, so the routes and their tests do not change during the migration.
  */
 export class WebappService {
@@ -90,6 +87,7 @@ export class WebappService {
   private readonly auditNames: AuditNames;
   private readonly organizations: OrganizationService;
   private readonly accounts: AccountService;
+  private readonly memberships: MembershipService;
 
   constructor(private readonly deps: WebappServiceDeps) {
     this.repo = deps.repository;
@@ -107,15 +105,18 @@ export class WebappService {
       audit: this.auditTrail, auditLog: repo, auditNames: this.auditNames, scans: deps.scans, assessments: deps.assessments,
       sessionSecret: deps.sessionSecret, isDurableScan: deps.isDurableScan, ensureProfile: user => this.accounts.ensureProfile(user), clock });
     this.accounts = new AccountService({ profiles: repo, orgs: repo, admins: repo, organizations: this.organizations,
-      enrollableInvitation: token => this.enrollableInvitation(token), authAdmin: deps.authAdmin, clock });
+      enrollableInvitation: token => this.memberships.enrollableInvitation(token), authAdmin: deps.authAdmin, clock });
+    this.memberships = new MembershipService({ access: this.access, members: repo, invitations: repo, orgs: repo, profiles: repo,
+      organizations: this.organizations, ensureProfile: user => this.accounts.ensureProfile(user), audit: this.auditTrail,
+      notifier: deps.notifier ?? NO_INVITATION_NOTIFIER, appBaseUrl: deps.appBaseUrl, clock });
   }
 
   /**
    * The same rules over the same store for the mock demo seed (DN-11 §4.6), which acts for no one: what a member's request would
-   * audit is audited as the system's, with no user (§4.3).
+   * audit is audited as the system's, with no user (§4.3). Its invitations, which it accepts itself, are sent to no one.
    */
   asSystem(): WebappService {
-    return new WebappService({ ...this.deps, auditAsSystem: true });
+    return new WebappService({ ...this.deps, auditAsSystem: true, notifier: undefined });
   }
 
   /** See OrgAccess.authorize. */
@@ -172,95 +173,29 @@ export class WebappService {
     return this.organizations.listAnalyses(orgId);
   }
 
-  /** `orgId` is the id `authorize` returned. */
-  async listMembers(orgId: string): Promise<{ members: MemberView[]; invitations: InvitationView[] }> {
-    const members = await this.memberViews(await this.repo.listMembers(orgId));
-    const invitations = (await this.repo.listInvitations(orgId)).filter(invitation => !this.expired(invitation.expires_at)).map(invitationView);
-    return { members, invitations };
+  /** Members and invitations: see MembershipService. `orgId` is the id `authorize` returned. */
+  listMembers(orgId: string): Promise<{ members: MemberView[]; invitations: InvitationView[] }> {
+    return this.memberships.listMembers(orgId);
   }
 
-  async invite(actor: AppUser, orgId: string, req: InviteRequest): Promise<InvitationView> {
-    const { org } = await this.authorize(actor, orgId, 'members.invite', { payment: true });
-    const email = req.email.toLowerCase();
-    for (const member of await this.repo.listMembers(org.id)) {
-      if (sameEmail((await this.repo.getProfile(member.user_id))?.email ?? '', email)) throw fail('conflict', CONFLICTS.already_member);
-    }
-    // One pending invitation per email (invitations_pending_email_idx): the new link replaces the old one, expired or not.
-    await this.revokePending(actor.userId, org.id, email, 'reinvited');
-    const token = secretToken();
-    const invitation: InvitationRecord = { id: randomUUID(), org_id: org.id, email, role: req.role, token_hash: sha256(token),
-      invited_by: actor.userId, expires_at: this.at(INVITATION_TTL_MS), accepted_at: null, revoked_at: null, created_at: this.timestamp() };
-    await orConflict(this.repo.createInvitation(invitation));
-    await this.audit(actor.userId, org.id, 'member.invited', invitation.email, { role: invitation.role, invitationId: invitation.id },
-      'member');
-    // The only time the token exists in clear.
-    return { ...invitationView(invitation), inviteUrl: `${this.appBaseUrl}/app/invite/${token}` };
+  invite(actor: AppUser, orgId: string, req: InviteRequest): Promise<InvitationView> {
+    return this.memberships.invite(actor, orgId, req);
   }
 
-  async revokeInvitation(actor: AppUser, orgId: string, invitationId: string): Promise<void> {
-    const { org } = await this.authorize(actor, orgId, 'members.invite', { payment: true });
-    // Looked up among this organization's pending invitations only: another organization's id is not found.
-    const id = asUuid(invitationId);
-    const invitation = id && (await this.repo.listInvitations(org.id)).find(pending => pending.id === id);
-    if (!invitation) throw fail('not_found', 'Invitation not found');
-    // The second of two revokes that race finds it revoked already, and writes and audits nothing.
-    if (!(await this.repo.revokeInvitation(org.id, invitation.id, this.timestamp(), this.actor(actor.userId, 'member'), null))) {
-      throw fail('not_found', 'Invitation not found');
-    }
+  revokeInvitation(actor: AppUser, orgId: string, invitationId: string): Promise<void> {
+    return this.memberships.revokeInvitation(actor, orgId, invitationId);
   }
 
-  async acceptInvitation(user: AppUser, token: string): Promise<OrgView> {
-    const invitation = await this.repo.findInvitationByHash(sha256(token));
-    if (!invitation) throw fail('not_found', 'Invitation not found');
-    if (invitation.accepted_at || invitation.revoked_at || this.expired(invitation.expires_at)) {
-      throw fail('gone', 'This invitation is no longer valid');
-    }
-    if (!sameEmail(invitation.email, user.email)) throw fail('forbidden', 'This invitation was sent to another email');
-    const org = await this.repo.getOrganization(invitation.org_id);
-    if (!org) throw fail('not_found', 'Invitation not found');
-    if (org.deleted_at !== null) throw fail('gone', 'This organization was deleted');
-    // Members are listed with the email of their profile, so the profile comes first.
-    await this.accounts.ensureProfile(user);
-    // One step in the store (DN-13 §5.4): the membership, unless they already belong (then they keep their role), the acceptance,
-    // the other links of that email revoked, since a member removed later could use one to come back, and the audit. An accept
-    // that raced another, or a revoke, finds it closed: the same 410 as above.
-    try {
-      const { role } = await this.repo.acceptInvitation(invitation.id, user.userId, this.timestamp(), this.actor(user.userId, 'member'));
-      return this.organizations.view(org, role);
-    } catch (error) {
-      if (error instanceof WebappConflict && error.reason === 'invitation_closed') throw fail('gone', CONFLICTS.invitation_closed);
-      throw error;
-    }
+  acceptInvitation(user: AppUser, token: string): Promise<OrgView> {
+    return this.memberships.acceptInvitation(user, token);
   }
 
-  /**
-   * Only someone who can mark an action may hold it (D11): the store's setRole releases the actions of a role that cannot, in the
-   * same call as the change, as removeMember does (D15). The audit row follows the write, as for every other change.
-   */
-  async setRole(actor: AppUser, orgId: string, targetUserId: string, role: Role): Promise<MemberView> {
-    const { org, role: actorRole } = await this.authorize(actor, orgId, 'members.set_role', { payment: true });
-    const target = await this.member(org.id, targetUserId);
-    if (!canManageMember(actorRole, target.role, role)) throw fail('forbidden', 'Your role cannot give this role to this member');
-    if (target.role !== role) {
-      // The store checks the actor's right again against the roles as it locks them, and audits the role it found (DN-13 §4.6).
-      // Removed by another request since it was read: nothing was written, so nothing is audited.
-      const before = await this.memberChange(this.repo.setRole(org.id, target.user_id, role, this.change(actor, actorRole)),
-        'Your role cannot give this role to this member');
-      if (before === null) throw fail('not_found', 'Member not found');
-    }
-    return this.memberView({ ...target, role });
+  setRole(actor: AppUser, orgId: string, targetUserId: string, role: Role): Promise<MemberView> {
+    return this.memberships.setRole(actor, orgId, targetUserId, role);
   }
 
-  /** Their actions go back to nobody in the same call that removes them, and stay so if they come back (DN-11 D15). */
-  async removeMember(actor: AppUser, orgId: string, targetUserId: string): Promise<void> {
-    const { org, role: actorRole } = await this.authorize(actor, orgId, 'members.remove', { payment: true });
-    const target = await this.member(org.id, targetUserId);
-    if (!canManageMember(actorRole, target.role)) throw fail('forbidden', 'Your role cannot remove this member');
-    // Two removals that race both find the member; only the one that removed them writes anything. The same step audits it and
-    // revokes the links still pending for their email, which would let them back in.
-    const before = await this.memberChange(this.repo.removeMember(org.id, target.user_id, this.change(actor, actorRole)),
-      'Your role cannot remove this member');
-    if (before === null) throw fail('not_found', 'Member not found');
+  removeMember(actor: AppUser, orgId: string, targetUserId: string): Promise<void> {
+    return this.memberships.removeMember(actor, orgId, targetUserId);
   }
 
   /**
@@ -481,7 +416,7 @@ export class WebappService {
     const org = orgId && await this.repo.getOrganization(orgId);
     if (!orgId || !org) throw fail('not_found', 'Organization not found');
     const pending = await this.repo.getPendingDeletionRequest(orgId);
-    const members = await this.memberViews(await this.repo.listMembers(orgId));
+    const members = await this.memberships.memberViews(await this.repo.listMembers(orgId));
     return { id: org.id, name: org.name, domain: org.domain, billingStatus: org.billing_status, deleted: org.deleted_at !== null,
       createdAt: iso(org.created_at), planCode: (await this.repo.getSubscription(orgId))?.plan_code ?? null,
       analysisCount: (await this.repo.listAnalyses(orgId)).length, pendingDeletion: pending && deletionView(pending),
@@ -582,59 +517,6 @@ export class WebappService {
     return planView(after);
   }
 
-  /** The email of an invitation that acceptInvitation would take; null for any invitation it would refuse. */
-  private async enrollableInvitation(token: string): Promise<string | null> {
-    const invitation = await this.repo.findInvitationByHash(sha256(token));
-    if (!invitation || invitation.accepted_at || invitation.revoked_at || this.expired(invitation.expires_at)) return null;
-    const org = await this.repo.getOrganization(invitation.org_id);
-    return org && org.deleted_at === null ? invitation.email.toLowerCase() : null;
-  }
-
-  /** The caller goes on with `user_id`, the id as stored. */
-  private async member(orgId: string, userId: string): Promise<MembershipRecord> {
-    const id = asUuid(userId);
-    const membership = id && await this.repo.getMembership(orgId, id);
-    if (!membership) throw fail('not_found', 'Member not found');
-    return membership;
-  }
-
-  private async memberView(member: MembershipRecord): Promise<MemberView> {
-    const profile = await this.repo.getProfile(member.user_id);
-    if (!profile?.email) throw new Error('Member without a profile');
-    return { userId: member.user_id, email: profile.email, role: member.role, joinedAt: iso(member.created_at) };
-  }
-  /**
-   * A closed account leaves no member in a live organization, but a deleted one keeps its memberships (DN-13 §4.8): those show
-   * nobody, since the person, and their email, are gone.
-   */
-  private async memberViews(members: MembershipRecord[]): Promise<MemberView[]> {
-    const live = await Promise.all(members.map(async member => (await this.repo.getProfile(member.user_id))?.deleted_at ? null : member));
-    return Promise.all(live.filter(member => member !== null).map(member => this.memberView(member)));
-  }
-
-  /**
-   * Revokes every pending invitation of this email in the organization, expired ones included: listInvitations returns them all.
-   * Accepting and removing a member revoke theirs in their own step.
-   */
-  private async revokePending(actor: string, orgId: string, email: string, reason: 'reinvited') {
-    const at = this.timestamp();
-    for (const invitation of (await this.repo.listInvitations(orgId)).filter(pending => sameEmail(pending.email, email))) {
-      await this.repo.revokeInvitation(orgId, invitation.id, at, this.actor(actor, 'member'), reason);
-    }
-  }
-
-  /** What the service checked before a member change, for the store to check again under its lock. */
-  private change(actor: AppUser, actorRole: Role) {
-    return { actorUserId: actor.userId, actorRole, audit: this.actor(actor.userId, 'member'), at: this.timestamp() };
-  }
-  /** A member change refused by the store, because a role moved meanwhile, is the 403 the service's own check gives. */
-  private async memberChange(write: Promise<Role | null>, refusal: string): Promise<Role | null> {
-    try { return await orConflict(write); } catch (error) {
-      if (error instanceof MemberChangeRefused) throw fail('forbidden', refusal);
-      throw error;
-    }
-  }
-
   /** See AuditTrail.record. */
   private audit(actor: string | null, orgId: string | null, action: string, target: string, data: Record<string, unknown>,
     actorKind: AuditActorKind): Promise<void> {
@@ -647,6 +529,4 @@ export class WebappService {
   }
 
   private timestamp() { return new Date(this.now()).toISOString(); }
-  private at(offsetMs: number) { return new Date(this.now() + offsetMs).toISOString(); }
-  private expired(at: string) { return Date.parse(at) <= this.now(); }
 }

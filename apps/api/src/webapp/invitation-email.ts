@@ -1,7 +1,5 @@
-import type { InvitationView, InviteRequest } from '@arca/contracts';
-import type { AppUser } from './auth.js';
+import type { InvitationView } from '@arca/contracts';
 import type { EmailMessage, Mailer } from './mailer.js';
-import { WebappService, type WebappServiceDeps } from './service.js';
 
 type InvitableRole = InvitationView['role'];
 const ROLE_PHRASE: Record<InvitableRole, string> = { admin: 'an admin', member: 'a member', viewer: 'a viewer' };
@@ -41,27 +39,26 @@ export function invitationEmail(input: { to: string; from: string; orgName: stri
     idempotencyKey: `invitation-${input.invitationId}` };
 }
 
-/**
- * The webapp service that also emails each invitation it creates, once the write is confirmed (DN-13 §4.6). The response does not
- * change: `inviteUrl` stays, so the owner can copy the link if the email is lost, and a failed send never undoes the invitation.
- * It is logged by invitation id, with no address or link. The `emailSent` field of §4.6 waits for contracts 0.5.0 (§7.6).
- */
-export class MailingWebappService extends WebappService {
-  constructor(deps: WebappServiceDeps, private readonly mail: { mailer: Mailer; from: string }) {
-    super(deps);
-  }
+/** What an invitee is told: the invitation just written, with the link that exists in clear only now. */
+export type InvitationNotice = { invitationId: string; to: string; orgName: string; inviterEmail: string; role: InvitableRole;
+  inviteUrl: string; expiresAt: string };
 
-  override async invite(actor: AppUser, orgId: string, req: InviteRequest): Promise<InvitationView> {
-    const invitation = await super.invite(actor, orgId, req);
-    try {
-      const org = await this.orgView(actor, orgId);
-      await this.mail.mailer.send(invitationEmail({ to: invitation.email, from: this.mail.from, orgName: org.name,
-        inviterEmail: actor.email, role: invitation.role, inviteUrl: invitation.inviteUrl!, expiresAt: invitation.expiresAt,
-        invitationId: invitation.id }));
-    } catch (error) {
-      const reason = error instanceof Error ? error.name : 'unknown error';
-      console.error(`[mail] invitation ${invitation.id} was created but its email was not sent (${reason})`);
-    }
-    return invitation;
+/**
+ * How an invitation reaches its invitee (DN-13 §4.6): a port MembershipService is given, so sending email is composed in, not
+ * inherited. It throws when the notice was not delivered; the service logs that and keeps the invitation.
+ */
+export interface InvitationNotifier {
+  notify(notice: InvitationNotice): Promise<void>;
+}
+
+/** Emails the invitation through a Mailer: Resend or SES in the real webapp, memory in the debug modes and the tests. */
+export class MailInvitationNotifier implements InvitationNotifier {
+  constructor(private readonly mail: { mailer: Mailer; from: string }) {}
+
+  async notify(notice: InvitationNotice): Promise<void> {
+    await this.mail.mailer.send(invitationEmail({ ...notice, from: this.mail.from }));
   }
 }
+
+/** Tells no one: the mock demo seed's invitations, which are accepted by the seed itself, and a service built without a mailer. */
+export const NO_INVITATION_NOTIFIER: InvitationNotifier = { notify: async () => undefined };
