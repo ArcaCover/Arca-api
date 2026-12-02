@@ -138,3 +138,32 @@ Decidido por Jesús:
 - **Dev** no tiene back: el front responde desde una grabación del mock.
 
 Detalle y estado en `docs/deployment/ENVIRONMENTS.md`.
+
+## 6. Formas de pago y emisión de pólizas (config 1.2.0, contratos 0.7.0)
+
+Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
+
+- **Config 1.2.0** = 1.1.0 + `payment` (`annual_discount_pct` 0.10, `installment_count` 12, `installment_surcharge_pct` 0,
+  `policy_term_days` 365) + `policy.number_state` 'FL'. Son términos de negocio, iguales en pilot y producción, pendientes
+  del Insurance Advisor. La 1.1.0 queda intacta. Los dos bloques van juntos (el schema y los dos validadores lo exigen).
+- **Cuotas**: total mensual = `round(prima × (1 + recargo))`, repartido en enteros; el residuo va en la **primera** cuota
+  (`firstInstallmentAmount`), nunca en la última. Si divide exacto, primera = regular. Redondeo half-up con seis decimales
+  previos (`roundDollars`), igual en `validate_capa2.py` con `Decimal`.
+- **Número de póliza**: `ARCA-{number_state}-{YYYY}-{NNNNNN}` desde `public.policy_number_seq`, dentro de la RPC
+  `issue_policy`. Global, sin reinicio anual. El año es el de emisión en America/New_York. Cuando Arca escriba en más
+  estados, el segmento sale de la jurisdicción de la póliza, nunca de Capa 1 (puede venir null).
+- **Idempotencia**: misma petición → 200 con la póliza existente; otro límite u otro plan → 409 `policy_exists` con la
+  póliza. Lock por assessment en la RPC: un doble clic no consume número. `UNIQUE (assessment_id)` como respaldo.
+- **Montos**: se recalculan repitiendo el motor sobre el config, la Capa 1 y las respuestas congelados; el request solo
+  elige límite y plan. Si la repetición no da la prima cotizada, la emisión falla (500) en vez de emitir otra cifra.
+- **Assessments con 1.1.0**: 409, sin opciones de pago ni póliza. Aplicarles 1.2.0 rompería el snapshot.
+- **Sin cobro**: no hay carrier. El paso de cobro irá entre la validación y la emisión; el resto no cambia.
+
+**Limitaciones conocidas**
+
+- La sesión de la firma dura 24 h (`service.ts`, `410 expired`): una firma que tarda dos días en decidir pierde la
+  cotización. Arreglarlo bien pide reingreso con magic link, cuando haya cobro real.
+- **Producción no aplica migraciones sola**: `20261202000000_policies.sql` necesita `npm run db:push` a mano contra
+  "Arca-base". Pilot la aplica en su deploy (`deploy/pilot/db/migrate.sh`).
+- El repo del back **no tiene `CLAUDE.md`**: opera sin una fuente de verdad equivalente a la del front, lo que explica
+  desalineaciones vistas entre los dos repos. Pendiente, fuera de este cambio.

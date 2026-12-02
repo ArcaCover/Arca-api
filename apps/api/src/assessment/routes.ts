@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { CompleteRequest, SaveAnswerRequest, StartedAssessmentResponse } from '@arca/contracts';
+import { CompleteRequest, IssuePolicyRequest, PolicyConflictResponse, SaveAnswerRequest, StartedAssessmentResponse } from '@arca/contracts';
 import { verifySessionToken } from '../auth/session-token.js';
 import type { ScanRepository } from '../repositories/types.js';
 import type { AssessmentRepository } from './repository.js';
-import { AssessmentFailure, type AssessmentService } from './service.js';
+import { AssessmentFailure, PolicyExists, type AssessmentService } from './service.js';
 import { assessmentReportFilename, isCompleted, renderAssessmentHtml } from '../report/assessment.js';
 
 export function assessmentRoutes(deps: { scans: ScanRepository; repository: AssessmentRepository; service: AssessmentService; sessionSecret: string;
@@ -21,6 +21,9 @@ export function assessmentRoutes(deps: { scans: ScanRepository; repository: Asse
     if (error instanceof AssessmentFailure) {
       if (error.status === 429) c.header('Retry-After', '60');
       return c.json({ error: error.code, message: error.message }, error.status);
+    }
+    if (error instanceof PolicyExists) {
+      return c.json(PolicyConflictResponse.parse({ error: 'policy_exists', message: error.message, policy: error.policy }), 409);
     }
     console.error('[assessment] request failed', error.message);
     return c.json({ error: 'internal_error', message: 'Unable to save or load the assessment; try again' }, 500);
@@ -74,6 +77,15 @@ export function assessmentRoutes(deps: { scans: ScanRepository; repository: Asse
     return c.json(await deps.service.complete(c.req.param('assessmentId')));
   });
   app.get('/assessment/:assessmentId/result', async c => c.json(await deps.service.result(c.req.param('assessmentId'))));
+  // Issues the policy of a quote: 201 when issued now, 200 when the same request already issued it, 409 with the policy when
+  // it was issued with another limit or plan. The amounts are the server's, recomputed from the frozen config.
+  app.post('/assessment/:assessmentId/policy', async c => {
+    const body = IssuePolicyRequest.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'invalid_request', message: 'Provide limitAmount and a paymentOption of annual or monthly' }, 400);
+    const { created, policy } = await deps.service.issuePolicy(c.req.param('assessmentId'), body.data);
+    return c.json(policy, created ? 201 : 200);
+  });
+  app.get('/assessment/:assessmentId/policy', async c => c.json(await deps.service.policy(c.req.param('assessmentId'))));
   app.get('/assessment/:assessmentId/report.pdf', async c => {
     const record = await deps.service.get(c.req.param('assessmentId'));
     if (deps.reportFault?.(record.scan_id)) return c.json({ error: 'report_unavailable', message: 'Injected report failure' }, 503);

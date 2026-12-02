@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { AssessmentResult, AssessmentView, LegacyAssessmentResult, type AnswerValue, type RenderedQuestion } from '@arca/contracts';
+import { AssessmentResult, AssessmentView, LegacyAssessmentResult, Policy, isUnderwritingResult, type AnswerValue, type IssuePolicyRequest,
+  type RenderedQuestion } from '@arca/contracts';
 import { DEMO_BANK, collectEvidence, planAssessment, reconcileAnswers, renderQuestions, rulesPlan, skippedQuestions,
   underwriting, validateAnswer, visibleQuestions, type AgentPlan, type QuestionBank } from '@arca/questions';
 import { scoreAssessment } from '@arca/scoring';
 import type { ScanRecord } from '../repositories/types.js';
 import { isUnderwriting, type AnswerEvent, type AssessmentRecord, type AssessmentRepository, type AssessmentUpdate,
-  type UnderwritingSnapshot } from './repository.js';
+  type PolicyRecord, type UnderwritingSnapshot } from './repository.js';
 
 /** Where a firm books an underwriter when the outcome is not a quote, until a dedicated calendar exists (DN-14 §3 decision 5). */
 export const DEFAULT_BOOKING_URL = 'https://calendly.com/arcacover/discovery';
@@ -17,8 +18,29 @@ type UnderwritingRecord = AssessmentRecord & { bank_snapshot: UnderwritingSnapsh
 
 export class AssessmentFailure extends Error {
   constructor(readonly code: 'scan_not_ready' | 'not_found' | 'invalid_answer' | 'not_visible' | 'incomplete' |
-    'already_completed' | 'expired' | 'not_ready' | 'rate_limited' | 'conflict', message: string,
+    'already_completed' | 'expired' | 'not_ready' | 'rate_limited' | 'conflict' | 'invalid_request', message: string,
     readonly status: 400 | 404 | 409 | 410 | 429 = 409) { super(message); }
+}
+/** The assessment already issued a policy with another limit or plan: answered 409 with that policy, never 200. */
+export class PolicyExists extends Error {
+  constructor(readonly policy: Policy) { super('This assessment already issued a policy with another limit or payment plan'); }
+}
+/** The contract's view of a stored policy. */
+export function toPolicy(record: PolicyRecord): Policy {
+  return Policy.parse({ policyNumber: record.policy_number, assessmentId: record.assessment_id, limitAmount: record.limit_amount,
+    annualPremium: record.annual_premium, paymentOption: record.payment_option, totalAmount: record.total_amount,
+    installmentCount: record.installment_count, installmentAmount: record.installment_amount,
+    firstInstallmentAmount: record.first_installment_amount, effectiveFrom: String(record.effective_from).slice(0, 10),
+    effectiveTo: String(record.effective_to).slice(0, 10), status: record.status,
+    // The store may print the timestamp its own way (Postgres: '+00:00'); the contract carries ISO with Z.
+    issuedAt: new Date(record.issued_at).toISOString() });
+}
+/** The calendar day of an instant in America/New_York, the day the reports print. */
+function newYorkDate(instant: number): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(instant));
+}
+function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00.000Z`) + days * 86_400_000).toISOString().slice(0, 10);
 }
 export type AssessmentAgent = Parameters<typeof planAssessment>[0]['agent'];
 export type AssessmentServiceOptions = {
@@ -273,6 +295,57 @@ export class AssessmentService {
     const record = await this.get(id);
     if (record.status !== 'COMPLETED' || !record.result) throw new AssessmentFailure('incomplete', 'Complete the assessment before requesting its result');
     return this.presented(record.result);
+  }
+  /** The policy the assessment issued; 404 when it issued none. */
+  async policy(id: string): Promise<Policy> {
+    await this.get(id);
+    const stored = await this.options.repository.policy(id);
+    if (!stored) throw new AssessmentFailure('not_found', 'This assessment has not issued a policy', 404);
+    return toPolicy(stored);
+  }
+  /**
+   * Issues the policy of a completed assessment's quote. The firm names the limit and the plan; every amount is recomputed from
+   * the config frozen in the assessment. The same request again returns the same policy (`created: false`); another limit or
+   * plan once a policy exists throws PolicyExists. No payment is taken: that step goes between validation and issue once a
+   * carrier backs the policy.
+   */
+  async issuePolicy(id: string, request: IssuePolicyRequest): Promise<{ created: boolean; policy: Policy }> {
+    const record = await this.get(id);
+    if (record.status !== 'COMPLETED' || !record.result) throw new AssessmentFailure('incomplete', 'Complete the assessment before issuing its policy');
+    if (!isUnderwriting(record) || !isUnderwritingResult(record.result) || record.result.outcome.type !== 'quote') {
+      throw new AssessmentFailure('conflict', 'Only an assessment whose outcome is a quote issues a policy');
+    }
+    const config = record.bank_snapshot.config;
+    if (!config.payment || !config.policy) {
+      throw new AssessmentFailure('conflict', `This quote was scored with config ${config.config_version}, which has no payment terms`);
+    }
+    const settle = (stored: { created: boolean; policy: PolicyRecord }) => {
+      const policy = toPolicy(stored.policy);
+      if (policy.limitAmount !== request.limitAmount || policy.paymentOption !== request.paymentOption) throw new PolicyExists(policy);
+      return { created: stored.created, policy };
+    };
+    const existing = await this.options.repository.policy(id);
+    if (existing) return settle({ created: false, policy: existing });
+    if (!record.result.outcome.quote.limits.some(entry => entry.limit === request.limitAmount)) {
+      throw new AssessmentFailure('invalid_request', `The quote offers no limit of ${request.limitAmount}`, 400);
+    }
+    // Replayed from the frozen config, Layer 1 and answers: never from the request, and checked against what the firm was shown.
+    const state = this.underwritingState(record);
+    const replayed = underwriting.scoreUnderwriting({ config, layer1: record.layer1_snapshot, answers: state.answers,
+      assessmentId: record.id, completedAt: record.result.completedAt,
+      bookingUrl: this.options.underwriting?.bookingUrl ?? DEFAULT_BOOKING_URL });
+    const quoted = record.result.outcome.quote.limits.find(entry => entry.limit === request.limitAmount)!;
+    const priced = replayed.outcome.type === 'quote' ? replayed.outcome.quote.limits.find(entry => entry.limit === request.limitAmount) : undefined;
+    if (!priced || priced.annualPremium !== quoted.annualPremium) throw new Error(`Assessment ${record.id} no longer replays to the premium it quoted`);
+    const plan = underwriting.paymentPlans(priced.annualPremium, config.payment).find(option => option.id === request.paymentOption)!;
+    const issuedAt = this.now();
+    const effectiveFrom = newYorkDate(issuedAt);
+    return settle(await this.options.repository.issuePolicy({ assessment_id: record.id, scan_id: record.scan_id,
+      limit_amount: request.limitAmount, annual_premium: priced.annualPremium, payment_option: plan.id, total_amount: plan.totalAmount,
+      installment_count: plan.installmentCount, installment_amount: plan.installmentAmount,
+      first_installment_amount: plan.firstInstallmentAmount, effective_from: effectiveFrom,
+      effective_to: addDays(effectiveFrom, config.payment.policy_term_days), config_version: config.config_version,
+      bank_version: config.bank_version, issued_at: new Date(issuedAt).toISOString(), number_state: config.policy.number_state }));
   }
   private async mutate(id: string, build: (record: AssessmentRecord) => { update: AssessmentUpdate; events: AnswerEvent[] } | null) {
     for (let attempt = 0; attempt < 12; attempt++) {

@@ -1,5 +1,6 @@
 import type { SourceName } from '@arca/contracts';
-import type { AnswerEvent, AssessmentRecord, AssessmentRepository, AssessmentUpdate, InMemoryAssessmentRepository } from '../assessment/repository.js';
+import type { AnswerEvent, AssessmentRecord, AssessmentRepository, AssessmentUpdate, InMemoryAssessmentRepository,
+  PolicyIssue } from '../assessment/repository.js';
 import type { InMemoryRepository } from '../repositories/in-memory.js';
 import type { ApifyRunUpdate, RawRecord, ReserveApifyRun, ScanRecord, ScanRepository } from '../repositories/types.js';
 
@@ -67,4 +68,7 @@ export class RoutingAssessmentRepository implements AssessmentRepository {
   async planningBefore(before: string) {
     return [...await this.durable.planningBefore(before), ...await this.overlay.planningBefore(before)];
   }
+  // A policy lives beside its assessment: an isolated assessment's policy never reaches the durable store.
+  policy(assessmentId: string) { return this.of(assessmentId).policy(assessmentId); }
+  issuePolicy(issue: PolicyIssue) { return this.of(issue.assessment_id).issuePolicy(issue); }
 }

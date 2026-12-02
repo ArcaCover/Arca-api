@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AnswerValue, AssessmentEvidence, AssessmentResult, AssessmentStatus, Layer1Result, RenderedQuestion } from '@arca/contracts';
 import type { QuestionBank, planAssessment, underwriting } from '@arca/questions';
@@ -23,6 +24,15 @@ export type AnswerEvent = {
 export type AssessmentUpdate = Partial<Pick<AssessmentRecord,
   'status' | 'planner' | 'planner_model' | 'prompt_version' | 'plan' | 'rendered' | 'answers' |
   'result' | 'attested_at' | 'updated_at' | 'completed_at' | 'answer_write_count'>>;
+/** A row of `policies` (supabase/migrations/20261202000000_policies.sql). */
+export type PolicyRecord = {
+  id: string; policy_number: string; assessment_id: string; scan_id: string; limit_amount: number; annual_premium: number;
+  payment_option: 'annual' | 'monthly'; total_amount: number; installment_count: number; installment_amount: number;
+  first_installment_amount: number; effective_from: string; effective_to: string; status: 'issued' | 'cancelled';
+  config_version: string; bank_version: string; issued_at: string;
+};
+/** What the API sends to issue a policy: every amount, never the number, which the store assigns. */
+export type PolicyIssue = Omit<PolicyRecord, 'id' | 'policy_number' | 'status'> & { number_state: string };
 export interface AssessmentRepository {
   /** Unique scan_id makes even simultaneous create requests return the same assessment. */
   create(record: AssessmentRecord): Promise<AssessmentRecord>;
@@ -31,6 +41,13 @@ export interface AssessmentRepository {
   /** A revision mismatch returns null. State changes and all audit events commit together. */
   commit(id: string, revision: number, update: AssessmentUpdate, events?: AnswerEvent[]): Promise<AssessmentRecord | null>;
   planningBefore(before: string): Promise<AssessmentRecord[]>;
+  /** The policy an assessment issued, or null. */
+  policy(assessmentId: string): Promise<PolicyRecord | null>;
+  /**
+   * Issues the assessment's policy, or returns the one it already issued (`created: false`), atomically: two simultaneous
+   * calls get the same policy. The store numbers it; the caller never does.
+   */
+  issuePolicy(issue: PolicyIssue): Promise<{ created: boolean; policy: PolicyRecord }>;
 }
 const mutable = new Set(['status', 'planner', 'planner_model', 'prompt_version', 'plan', 'rendered', 'answers',
   'result', 'attested_at', 'updated_at', 'completed_at', 'answer_write_count']);
@@ -40,8 +57,11 @@ export class InMemoryAssessmentRepository implements AssessmentRepository {
   private readonly records = new Map<string, AssessmentRecord>();
   private readonly byScan = new Map<string, string>();
   readonly events: Array<AnswerEvent & { assessment_id: string }> = [];
+  private readonly policies = new Map<string, PolicyRecord>();
+  // Stands in for public.policy_number_seq in mock mode and the tests only: wherever a database exists, the database numbers.
+  private policySequence = 0;
   /** Forgets everything. The debug reset uses it; production never calls it. */
-  clear(): void { this.records.clear(); this.byScan.clear(); this.events.length = 0; }
+  clear(): void { this.records.clear(); this.byScan.clear(); this.events.length = 0; this.policies.clear(); }
   async create(record: AssessmentRecord) {
     const existing = this.byScan.get(record.scan_id);
     if (existing) return structuredClone(this.records.get(existing)!);
@@ -96,6 +116,22 @@ export class InMemoryAssessmentRepository implements AssessmentRepository {
   async planningBefore(before: string) {
     return structuredClone([...this.records.values()].filter(record => record.status === 'PLANNING' && record.updated_at < before));
   }
+  async policy(assessmentId: string) { return structuredClone(this.policies.get(assessmentId) ?? null); }
+  async issuePolicy({ number_state: state, ...issue }: PolicyIssue) {
+    // No await before the write: the check and the insert are one in-process step, as the database's lock makes them one there.
+    const existing = this.policies.get(issue.assessment_id);
+    if (existing) return { created: false, policy: structuredClone(existing) };
+    const assessment = this.records.get(issue.assessment_id);
+    if (!assessment) throw new Error('Unknown assessment');
+    if (assessment.status !== 'COMPLETED') throw new Error('Only a completed assessment issues a policy');
+    if (assessment.scan_id !== issue.scan_id) throw new Error('Policy scan does not match its assessment');
+    if (!/^[A-Z]{2}$/.test(state)) throw new Error('Invalid policy number state');
+    const year = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric' }).format(new Date(issue.issued_at));
+    const policy: PolicyRecord = { ...issue, id: randomUUID(), status: 'issued',
+      policy_number: `ARCA-${state}-${year}-${String(++this.policySequence).padStart(6, '0')}` };
+    this.policies.set(issue.assessment_id, policy);
+    return { created: true, policy: structuredClone(policy) };
+  }
 }
 
 /** Durable writes use a PostgreSQL row lock/CAS and append audit events in the same RPC transaction. */
@@ -125,5 +161,15 @@ export class SupabaseAssessmentRepository implements AssessmentRepository {
     const { data, error } = await this.client.from('assessments').select('*').eq('status', 'PLANNING').lt('updated_at', before).limit(100);
     if (error) throw new Error('Unable to recover assessments', { cause: error });
     return data ?? [];
+  }
+  async policy(assessmentId: string): Promise<PolicyRecord | null> {
+    const { data, error } = await this.client.from('policies').select('*').eq('assessment_id', assessmentId).maybeSingle();
+    if (error) throw new Error('Unable to read policy', { cause: error });
+    return data;
+  }
+  async issuePolicy(issue: PolicyIssue): Promise<{ created: boolean; policy: PolicyRecord }> {
+    const { data, error } = await this.client.rpc('issue_policy', { p_policy: issue });
+    if (error || !data) throw new Error('Unable to issue policy', { cause: error });
+    return data as { created: boolean; policy: PolicyRecord };
   }
 }

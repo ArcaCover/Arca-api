@@ -1,6 +1,6 @@
 import { extendZodWithOpenApi, OpenAPIRegistry, OpenApiGeneratorV31 } from '@asteasolutions/zod-to-openapi';
 import { z } from 'zod';
-import { CachedScanResponse, StartedScanResponse, PollResponse, ScanRequest, StartedAssessmentResponse, AssessmentView, AssessmentResult, SaveAnswerRequest, CompleteRequest, AssessmentError } from '@arca/contracts';
+import { CachedScanResponse, StartedScanResponse, PollResponse, ScanRequest, StartedAssessmentResponse, AssessmentView, AssessmentResult, SaveAnswerRequest, CompleteRequest, AssessmentError, IssuePolicyRequest, Policy, PolicyConflictResponse } from '@arca/contracts';
 extendZodWithOpenApi(z);
 export function buildOpenApiDocument() {
   const registry = new OpenAPIRegistry();
@@ -128,6 +128,19 @@ export function buildOpenApiDocument() {
       200: { description: 'The report', content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } } },
       409: { description: 'The assessment is not completed yet, so there is no report (incomplete)', content: json(AssessmentError) },
       503: { description: 'The report could not be rendered, or rendering is not configured on this server (report_unavailable)', content: json(error) } } });
+  registry.registerPath({ method: 'post', path: '/assessment/{assessmentId}/policy', summary: 'Issue the policy of a quote',
+    description: 'The firm names a limit of the quote and a payment plan; every amount is recomputed from the config frozen in the assessment, never taken from the request. The number comes from a database sequence. Idempotent: the same limit and plan again return the same policy. No payment is taken until a carrier backs the policy.',
+    security: [{ sessionToken: [] }], request: { params: assessmentParams, body: { required: true, content: json(IssuePolicyRequest) } },
+    responses: { ...assessmentErrors,
+      201: { description: 'Issued now', content: json(Policy) },
+      200: { description: 'Already issued with this limit and plan', content: json(Policy) },
+      400: { description: 'The quote offers no such limit, or the plan is not annual or monthly (invalid_request)', content: json(AssessmentError) },
+      409: { description: 'Not completed (incomplete); not a quote, or a quote without payment terms (conflict); or already issued with another limit or plan (policy_exists, with that policy)',
+        content: json(z.union([AssessmentError, PolicyConflictResponse])) } } });
+  registry.registerPath({ method: 'get', path: '/assessment/{assessmentId}/policy', summary: 'Read the policy an assessment issued',
+    security: [{ sessionToken: [] }], request: { params: assessmentParams },
+    responses: { ...assessmentErrors, 200: { description: 'The policy', content: json(Policy) },
+      404: { description: 'No such assessment, or it has issued no policy (not_found)', content: json(AssessmentError) } } });
   return new OpenApiGeneratorV31(registry.definitions).generateDocument({ openapi: '3.1.0',
     info: { title: 'ARCA Layer 1 + Layer 2 API', version: '2.0.0', description: 'Domain evidence scoring. Unknown fields remain null while unavailable scoring rules contribute zero points. Tier and decision are separate.' } });
 }

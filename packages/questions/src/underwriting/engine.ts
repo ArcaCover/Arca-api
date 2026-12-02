@@ -299,6 +299,50 @@ export function premium(config: UnderwritingConfig, input: PremiumInput) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Payment plans (config 1.2.0)
+
+export type PaymentTerms = NonNullable<UnderwritingConfig['payment']>;
+export type PaymentPlan = {
+  id: 'annual' | 'monthly'; totalAmount: number; installmentCount: number;
+  /** The regular instalment. */
+  installmentAmount: number;
+  /** The first instalment: the regular one plus what the rounding left over, so the last one never looks different. */
+  firstInstallmentAmount: number;
+  savingsAmount: number;
+};
+
+/**
+ * Whole dollars, half up. A product such as 1234.5 can come out of floating point as 1234.4999999, and a plain Math.round
+ * would then round it down: fixing six decimals first makes the result depend on the amount, not on its binary form.
+ */
+export function roundDollars(value: number): number {
+  return Math.round(Number(value.toFixed(6)));
+}
+
+/**
+ * Splits a total into `count` whole-dollar instalments that add up to it exactly. The remainder of the division goes on the
+ * first instalment: [first, regular, regular, …]. When the total divides evenly, the first equals the regular one.
+ */
+export function splitInstallments(total: number, count: number): { first: number; regular: number } {
+  if (!Number.isInteger(total) || !Number.isInteger(count) || count < 1) throw new Error(`Cannot split ${total} into ${count} instalments`);
+  const regular = Math.floor(total / count);
+  return { first: regular + (total - regular * count), regular };
+}
+
+/** The two ways to pay one limit's annual premium. Deterministic: the same premium and terms give the same plans. */
+export function paymentPlans(annualPremium: number, terms: PaymentTerms): PaymentPlan[] {
+  const annual = roundDollars(annualPremium * (1 - terms.annual_discount_pct));
+  const monthly = roundDollars(annualPremium * (1 + terms.installment_surcharge_pct));
+  const split = splitInstallments(monthly, terms.installment_count);
+  return [
+    { id: 'annual', totalAmount: annual, installmentCount: 1, installmentAmount: annual, firstInstallmentAmount: annual,
+      savingsAmount: Math.max(0, annualPremium - annual) },
+    { id: 'monthly', totalAmount: monthly, installmentCount: terms.installment_count, installmentAmount: split.regular,
+      firstInstallmentAmount: split.first, savingsAmount: 0 },
+  ];
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The result (§10–§15)
 
 type AskedQuestion = NonNullable<UnderwritingResult['audit']>['questionsAsked'][number];
@@ -422,7 +466,11 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
       primary, score, confidence: level as 'HIGH' | 'MEDIUM', limit, state: facts.state });
     const limits = Object.keys(config.pricing.limit_factors).map(Number).sort((a, b) => a - b);
     outcome = { type: 'quote', quote: { currency: 'USD', indicative: true, defaultLimit: config.pricing.default_limit,
-      limits: limits.map(limit => ({ limit, annualPremium: priceFor(limit).annualPremium })),
+      limits: limits.map(limit => {
+        const annualPremium = priceFor(limit).annualPremium;
+        // Only a config with payment terms offers plans: a 1.1.0 quote keeps the shape it had.
+        return config.payment ? { limit, annualPremium, paymentOptions: paymentPlans(annualPremium, config.payment) } : { limit, annualPremium };
+      }),
       buildUp: priceFor(config.pricing.default_limit).buildUp,
       conditions: decision.kind === 'CONDITIONS' ? losses.slice(0, config.conditions.max).map(loss => ({
         what: loss.what, why: loss.why, dueDays: config.conditions.due_days, fromQuestion: loss.id })) : [] } };

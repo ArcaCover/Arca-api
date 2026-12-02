@@ -8,7 +8,8 @@ import { fixtureResult } from '../../contracts/tests/fixture.js';
 import { underwriting } from '../src/index.js';
 
 const { UNDERWRITING_CONFIG: config, UnderwritingConfig, validateConfig, premium, select, layer1Facts, scoreUnderwriting, renderQuestion,
-  validUnderwritingAnswer, publicResult, BANK } = underwriting;
+  validUnderwritingAnswer, publicResult, BANK, UNDERWRITING_CONFIG_1_1_0, UNDERWRITING_CONFIG_1_2_0, paymentPlans, splitInstallments,
+  roundDollars } = underwriting;
 const one = (optionId: string): AnswerValue => ({ kind: 'option', optionId });
 const many = (...optionIds: string[]): AnswerValue => ({ kind: 'options', optionIds });
 const BOOKING = 'https://calendly.com/arcacover/discovery';
@@ -22,7 +23,7 @@ const legalWork = {
   'P3-3': one('P33-owner'),
 };
 
-describe('config 1.1.0 and its validator', () => {
+describe('config 1.2.0 and its validator', () => {
   it('parses, and the TypeScript validator reproduces the figures of the rules document (§16)', () => {
     expect(UnderwritingConfig.safeParse(config).success).toBe(true);
     const report = validateConfig(config);
@@ -51,6 +52,28 @@ describe('config 1.1.0 and its validator', () => {
     const output = execFileSync(python, [join(__dirname, '../../../tools/underwriting/validate_capa2.py'), join(dir, 'config.json')], { encoding: 'utf8' });
     expect(output).toContain('VALID: all invariants hold.');
     for (const [profile, floor] of Object.entries(validateConfig(config).floor)) expect(output).toMatch(new RegExp(`${profile} floor\\s+${floor} / 100`));
+    const { monthly, annual } = validateConfig(config).payment!;
+    expect(output).toMatch(new RegExp(`monthly plan on the minimum premium\\s+${monthly.first} \\+ ${monthly.count - 1} x ${monthly.regular} = ${monthly.total}`));
+    expect(output).toMatch(new RegExp(`annual plan on the minimum premium\\s+${annual}\\n`));
+  });
+  it('fails the same payment invariants in Python as in TypeScript, when Python is installed', () => {
+    let python: string | null = null;
+    for (const candidate of ['python3', 'python']) {
+      try { execFileSync(candidate, ['--version'], { stdio: 'ignore' }); python = candidate; break; } catch { /* next */ }
+    }
+    if (!python) return;
+    const broken = structuredClone(config) as unknown as { payment: Record<string, number> };
+    Object.assign(broken.payment, { annual_discount_pct: 0.6, installment_count: 0, installment_surcharge_pct: -0.1, policy_term_days: 0 });
+    const expected = validateConfig(broken as unknown as typeof config).failures.map(f => f.check).sort();
+    expect(expected).toEqual(['payment-discount', 'payment-installments', 'payment-surcharge', 'payment-term']);
+    const dir = mkdtempSync(join(tmpdir(), 'arca-uw-'));
+    writeFileSync(join(dir, 'config.json'), JSON.stringify(broken));
+    let output = '';
+    try { execFileSync(python, [join(__dirname, '../../../tools/underwriting/validate_capa2.py'), join(dir, 'config.json')], { encoding: 'utf8' }); }
+    catch (error) { output = String((error as { stdout?: string }).stdout); }
+    const failed = [...output.matchAll(/^ {2}\[([a-z0-9-]+)\]/gm)].map(m => m[1]).filter(check => check!.startsWith('payment') || check === 'policy-number');
+    expect(output).toContain('INVALID');
+    expect(failed.sort()).toEqual(expected);
   });
 });
 
@@ -238,5 +261,70 @@ describe('the result (§10–§15)', () => {
     v3.preScore.categories.professionalStanding = { ...v3.preScore.categories.professionalStanding, score: 35, max: 35 };
     v3.preScore.categories.firmMaturity = { ...v3.preScore.categories.firmMaturity, score: 25, max: 25 };
     expect(layer1Facts(v3, config).categories).toEqual(layer1Facts(fixtureResult(), config).categories);
+  });
+});
+
+describe('payment plans (config 1.2.0)', () => {
+  const terms = UNDERWRITING_CONFIG_1_2_0.payment!;
+  it('adds the payment and policy blocks to 1.1.0 and changes nothing else', () => {
+    expect(UNDERWRITING_CONFIG_1_1_0.config_version).toBe('1.1.0');
+    expect(UNDERWRITING_CONFIG_1_1_0.payment).toBeUndefined();
+    expect(UNDERWRITING_CONFIG_1_1_0.policy).toBeUndefined();
+    expect(config).toBe(UNDERWRITING_CONFIG_1_2_0);
+    expect(terms).toEqual({ annual_discount_pct: 0.10, installment_count: 12, installment_surcharge_pct: 0, policy_term_days: 365 });
+    expect(UNDERWRITING_CONFIG_1_2_0.policy).toEqual({ number_state: 'FL' });
+    const { payment: _p, policy: _n, config_version: _v, _comment: _c, ...rest } = UNDERWRITING_CONFIG_1_2_0;
+    const { config_version: _v1, _comment: _c1, ...before } = UNDERWRITING_CONFIG_1_1_0;
+    expect(rest).toEqual(before);
+    expect(validateConfig(UNDERWRITING_CONFIG_1_2_0).failures).toEqual([]);
+  });
+  it('rejects a payment block without a policy block, and the reverse', () => {
+    const { policy: _policy, ...noPolicy } = UNDERWRITING_CONFIG_1_2_0;
+    expect(UnderwritingConfig.safeParse(noPolicy).success).toBe(false);
+    expect(UnderwritingConfig.safeParse({ ...UNDERWRITING_CONFIG_1_1_0, policy: { number_state: 'FL' } }).success).toBe(false);
+  });
+  it.each([1500, 10_000, 10_001, 10_855, 12_707, 99_999, 218_347, 1_000_003])('splits %i into instalments that add up exactly', total => {
+    for (const count of [1, 2, 3, 7, 12]) {
+      const { first, regular } = splitInstallments(total, count);
+      expect(first + regular * (count - 1)).toBe(total);
+      expect(first - regular).toBeGreaterThanOrEqual(0);
+      expect(first - regular).toBeLessThan(count);
+      if (total % count === 0) expect(first).toBe(regular);
+    }
+  });
+  it('puts the rounding remainder on the first instalment, never the last', () => {
+    expect(splitInstallments(10_001, 12)).toEqual({ first: 838, regular: 833 });
+    expect(splitInstallments(12_000, 12)).toEqual({ first: 1000, regular: 1000 });
+  });
+  it('prices both plans of a premium that does not divide evenly', () => {
+    expect(paymentPlans(10_001, terms)).toEqual([
+      { id: 'annual', totalAmount: 9001, installmentCount: 1, installmentAmount: 9001, firstInstallmentAmount: 9001, savingsAmount: 1000 },
+      { id: 'monthly', totalAmount: 10_001, installmentCount: 12, installmentAmount: 833, firstInstallmentAmount: 838, savingsAmount: 0 },
+    ]);
+  });
+  it('applies a surcharge to the monthly plan and never shows it as a saving', () => {
+    const [, monthly] = paymentPlans(10_000, { ...terms, installment_surcharge_pct: 0.05 });
+    expect(monthly).toEqual({ id: 'monthly', totalAmount: 10_500, installmentCount: 12, installmentAmount: 875, firstInstallmentAmount: 875, savingsAmount: 0 });
+  });
+  it('rounds half up, whatever the binary form of the product', () => {
+    expect(roundDollars(1234.5)).toBe(1235);
+    expect(roundDollars(10_005 * 0.9)).toBe(9005); // 9004.5 in decimal, 9004.499999… in floating point
+    expect(roundDollars(9000.9)).toBe(9001);
+  });
+  it('gives every limit of a quote its two plans, from the premium of that limit', () => {
+    const result = score(legalWork);
+    if (result.outcome.type !== 'quote') throw new Error('expected a quote');
+    for (const limit of result.outcome.quote.limits) expect(limit.paymentOptions).toEqual(paymentPlans(limit.annualPremium, terms));
+    expect(UnderwritingResult.safeParse(result).success).toBe(true);
+  });
+  it('keeps a 1.1.0 quote without payment plans, as it was scored', () => {
+    const result = scoreUnderwriting({ config: UNDERWRITING_CONFIG_1_1_0, layer1: fixtureResult(), answers: legalWork,
+      assessmentId: 'as_test', completedAt: '2026-11-27T12:00:00.000Z', bookingUrl: BOOKING });
+    if (result.outcome.type !== 'quote') throw new Error('expected a quote');
+    expect(result.outcome.quote.limits.every(limit => !('paymentOptions' in limit))).toBe(true);
+  });
+  it('fails a config whose instalments fall under a dollar on the minimum premium', () => {
+    const broken = { ...UNDERWRITING_CONFIG_1_2_0, payment: { ...terms, installment_count: 2000 } };
+    expect(validateConfig(broken).failures.map(f => f.check)).toEqual(['payment-split']);
   });
 });
