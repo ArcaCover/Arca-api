@@ -303,7 +303,37 @@ describe('the result (§10–§15)', () => {
     expect(result.compositeScore).toBeGreaterThanOrEqual(62);
     expect(result.compositeScore).toBeLessThan(78);
     if (result.outcome.type !== 'quote') throw new Error('expected a quote');
-    expect(result.outcome.quote.conditions.map(c => c.fromQuestion)).toEqual(['P3-1', 'C3', 'P3-3']);
+    // C3 (a near miss that reached no client) lost more points than P3-3, but it is the firm's history, not a fix: it is
+    // never a condition. The next improvement takes its place.
+    expect(result.outcome.quote.conditions.map(c => c.fromQuestion)).toEqual(['P3-1', 'P3-3', 'DG-1']);
+    expect(result.outcome.quote.conditions[0]).toEqual({ what: BANK['P3-1']!.improvement!.title, why: BANK['P3-1']!.improvement!.detail,
+      dueDays: 90, fromQuestion: 'P3-1' });
+    for (const condition of result.outcome.quote.conditions) {
+      expect(condition.what).not.toMatch(/\?$/);
+      expect(condition.why).not.toMatch(/\?$/);
+    }
+    // The decision is the same: only the wording and the choice of steps changed.
+    expect(result.audit?.decisionRuleFired).toBe('bind_with_conditions');
+  });
+  it('never lists the firm’s history as a condition, even when it lost the most points', () => {
+    const layer1 = fixtureResult();
+    layer1.preScore.categories.aiGovernance.score = 0;
+    layer1.preScore.categories.firmMaturity.score = 0;
+    const result = score({ ...legalWork, C1: many('C1-claim-2to5y'), C3: one('C3-nearmiss'), 'P3-1': one('P31-most') }, layer1);
+    if (result.outcome.type !== 'quote') throw new Error(`expected a quote, got ${result.outcome.type}`);
+    expect(result.audit?.decisionRuleFired).toBe('bind_with_conditions');
+    // C1 and C3 lost more points than P3-1, yet only P3-1 is a fix the firm can make.
+    expect(result.outcome.quote.conditions.map(c => c.fromQuestion)).toEqual(['P3-1']);
+    expect(JSON.stringify(result.outcome.quote.conditions)).not.toMatch(/happened|claim|None of these|Never/i);
+  });
+  it('quotes with no condition when only the firm’s history kept it below auto-bind (the decision itself is unchanged)', () => {
+    const layer1 = fixtureResult();
+    layer1.preScore.categories.aiGovernance.score = 0;
+    layer1.preScore.categories.firmMaturity.score = 0;
+    const result = score({ ...legalWork, C1: many('C1-claim-2to5y'), C3: one('C3-nearmiss') }, layer1);
+    expect(result.audit?.decisionRuleFired).toBe('bind_with_conditions');
+    if (result.outcome.type !== 'quote') throw new Error('expected a quote');
+    expect(result.outcome.quote.conditions).toEqual([]);
   });
   it('is deterministic and hides the underwriter’s notes from the firm', () => {
     expect(score(legalWork)).toEqual(score(legalWork));

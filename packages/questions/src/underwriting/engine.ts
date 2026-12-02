@@ -475,10 +475,11 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
     return [{ id: a.id, lost, category: question.category, why: a.questionTextAsAsked, what: entry.options[best.id] ?? best.id,
       improvement: entry.improvement ?? null }];
   }).sort((x, y) => y.lost - x.lost || x.id.localeCompare(y.id));
-  const actionPlan = losses.flatMap(loss => {
-    // Only a practice the firm can improve is a step, worded as the improvement: never the question with its best answer,
-    // and never a question about the firm's history, which would read as an accusation (bank.ts, `improvement`).
-    if (!loss.improvement) return [];
+  // Only a practice the firm can improve becomes a step of the action plan or a condition of a quote, worded as the
+  // improvement: never the question with its best answer, and never a question about the firm's history, which would read
+  // as an accusation and cannot be fixed within a deadline anyway (bank.ts, `improvement`).
+  const improvable = losses.flatMap(loss => loss.improvement ? [{ ...loss, improvement: loss.improvement }] : []);
+  const actionPlan = improvable.flatMap(loss => {
     const category = categories.find(c => c.key === CATEGORY_KEY[loss.category])!;
     const gain = round2(Math.min(loss.lost, category.max - category.score));
     // Every answer that lost points is a step, even where Layer 1 already fills the category: pointsGain is what the score
@@ -502,8 +503,9 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
         return config.payment && binding ? { limit, annualPremium, paymentOptions: paymentPlans(annualPremium, config.payment) } : { limit, annualPremium };
       }),
       buildUp: priceFor(config.pricing.default_limit).buildUp,
-      conditions: decision.kind === 'CONDITIONS' ? losses.slice(0, config.conditions.max).map(loss => ({
-        what: loss.what, why: loss.why, dueDays: config.conditions.due_days, fromQuestion: loss.id })) : [] } };
+      // What keeps this rate: the biggest improvements, the same wording as the action plan.
+      conditions: decision.kind === 'CONDITIONS' ? improvable.slice(0, config.conditions.max).map(loss => ({
+        what: loss.improvement.title, why: loss.improvement.detail, dueDays: config.conditions.due_days, fromQuestion: loss.id })) : [] } };
   } else if (decision.kind === 'DECLINE') {
     outcome = { type: 'declined', declined: { bookingUrl, reassessAfterDays: config.decline_reassess_days,
       // Says nothing of what weighed against the firm: no rule, no answer, no score. The improvements below it are the way forward.

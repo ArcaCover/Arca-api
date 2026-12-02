@@ -188,7 +188,9 @@ Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
 - **Textos que llegan a pantalla.** El mensaje de `declined` no nombra regla, respuesta ni score. El plan de acción usa
   el texto de mejora de cada pregunta (`improvement` en `bank.ts`), nunca la pregunta con su mejor respuesta; las
   preguntas de historial (C1, C3, P2-3, PS-1) y las de uso de IA (P0-1, P3-4) no generan pasos. Las condiciones de una
-  cotización no cambian (fuera del alcance: dependen de las mismas pérdidas que el scoring).
+  cotización usan los mismos textos de mejora: son las mejoras más grandes, nunca el historial. Si solo el historial dejó a
+  la firma bajo el umbral de auto-bind, la decisión sigue siendo `bind_with_conditions` pero la cotización sale sin
+  condiciones (pendiente de decisión de producto: mantenerlo así o tratarlo de otra forma).
 - **`reassessAfterDays` se hace cumplir.** `POST /scan` responde `409 reassessment_locked` con `availableFrom` (día en
   America/New_York) mientras un assessment `declined` del dominio esté dentro de su ventana, medida desde su
   `completed_at` con los días que lleva su propio resultado. Se comprueba antes del caché de scans, que es otra ventana:
