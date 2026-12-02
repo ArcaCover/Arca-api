@@ -9,7 +9,7 @@ import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
 import type { PlanRecord } from '../../src/webapp/types.js';
 import { webappRoutes } from '../../src/webapp/routes.js';
-import { WebappService } from '../../src/webapp/service.js';
+import { composeWebapp } from '../../src/webapp/services.js';
 import { StripeBillingProvider } from '../../src/webapp/stripe.js';
 import { WEBHOOK_SECRET, fakeStripe, type SubscriptionFixture } from '../fixtures/stripe.js';
 import { fixtureResult } from '../fixtures/result.js';
@@ -40,10 +40,10 @@ async function scene(options: { mode?: 'test' | 'live'; untaggedPrices?: boolean
   const scans = new InMemoryRepository();
   const billing = new StripeBillingProvider({ secretKey: options.mode === 'live' ? 'rk_live_fixture' : 'rk_test_fixture', webhookSecret: WEBHOOK_SECRET,
     mode: options.mode ?? 'test', appBaseUrl: APP }, { fetch: stripe.fetch, now, maxNetworkRetries: 0 });
-  const service = new WebappService({ repository, scans, assessments: new InMemoryAssessmentRepository(), billing, sessionSecret: secret,
+  const service = composeWebapp({ repository, scans, assessments: new InMemoryAssessmentRepository(), billing, sessionSecret: secret,
     appBaseUrl: APP, now });
   const auth = new MockAppAuth(secret, now);
-  const app = webappRoutes({ service, auth, now });
+  const app = webappRoutes({ services: service, auth, now });
   let scanCount = 0;
 
   async function call(method: string, path: string, input: { token?: string; body?: unknown; raw?: string; headers?: Record<string, string> } = {}) {
@@ -59,8 +59,8 @@ async function scene(options: { mode?: 'test' | 'live'; untaggedPrices?: boolean
       domain_resolution: { status: 'RESOLVED', canonicalDomain: 'firm.com', source: 'request', reason: null }, status: 'COMPLETED',
       result: fixtureResult(scanId, email), created_at: new Date(clock).toISOString(), completed_at: new Date(clock).toISOString(),
       duration_ms: 10, cached: false });
-    const { claimId } = await service.issueClaim(await issueSessionToken(scanId, email, secret));
-    const org = await service.createOrganization(session.user, { name: 'Smith & Co', claimId });
+    const { claimId } = await service.organizations.issueClaim(await issueSessionToken(scanId, email, secret));
+    const org = await service.organizations.createOrganization(session.user, { name: 'Smith & Co', claimId });
     return { token: session.token, user: session.user, org };
   }
   async function checkout(token: string, orgId: string, planCode = 'monthly') {
@@ -222,9 +222,9 @@ describe('the customer portal and the billing view (DN-13 §6.4, §7.2)', () => 
     expect(BillingView.parse((await s.call('GET', `/orgs/${o.org.id}/billing`, { token: o.token })).body))
       .toEqual({ billingStatus: 'active', plan: monthly, currentPeriodEnd: periodEnd, cancelAtPeriodEnd: true, manageable: true });
     // A viewer reads it too, with nothing to manage.
-    const invitation = await s.service.invite(o.user, o.org.id, { email: 'viewer@firm.com', role: 'viewer' });
+    const invitation = await s.service.memberships.invite(o.user, o.org.id, { email: 'viewer@firm.com', role: 'viewer' });
     const viewer = await new MockAppAuth(secret, s.now).issue('viewer@firm.com');
-    await s.service.acceptInvitation(viewer.user, invitation.inviteUrl!.split('/').at(-1)!);
+    await s.service.memberships.acceptInvitation(viewer.user, invitation.inviteUrl!.split('/').at(-1)!);
     expect(await s.call('GET', `/orgs/${o.org.id}/billing`, { token: viewer.token }))
       .toMatchObject({ status: 200, body: { billingStatus: 'active', manageable: false } });
     expect(await s.call('POST', `/orgs/${o.org.id}/billing/portal`, { token: viewer.token })).toMatchObject({ status: 403 });
@@ -414,16 +414,16 @@ describe('the daily reconciliation (DN-13 §9.5)', () => {
     const delivered = s.stripe.event('customer.subscription.updated', fine.subscription);
     await s.deliver(delivered);
     const before = await s.audit(fine.org.id);
-    const report = await s.service.reconcileBilling();
+    const report = await s.service.billing.reconcile();
     expect(report).toEqual({ checked: 2, mismatched: 1, applied: 1, failed: 0 });
     expect(error.mock.calls.flat().join(' ')).toMatch(new RegExp(`\\[billing\\] reconcile mismatch org ${lost.org.id}`));
     expect(await s.orgView(lost.token, lost.org.id)).toMatchObject({ billingStatus: 'past_due' });
     expect(await s.audit(fine.org.id)).toEqual(before);
     // Run again: nothing left to correct.
-    expect(await s.service.reconcileBilling()).toEqual({ checked: 2, mismatched: 0, applied: 0, failed: 0 });
+    expect(await s.service.billing.reconcile()).toEqual({ checked: 2, mismatched: 0, applied: 0, failed: 0 });
     // Only the last 48 hours are read.
     s.advance(3 * 24 * HOUR);
-    expect(await s.service.reconcileBilling()).toEqual({ checked: 0, mismatched: 0, applied: 0, failed: 0 });
+    expect(await s.service.billing.reconcile()).toEqual({ checked: 0, mismatched: 0, applied: 0, failed: 0 });
     error.mockRestore();
   });
 
@@ -434,7 +434,7 @@ describe('the daily reconciliation (DN-13 §9.5)', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     s.stripe.event('customer.subscription.updated', paid.subscription);
     s.stripe.failNext(call => call.method === 'GET' && call.path === `/v1/subscriptions/${paid.subscription.id}`);
-    expect(await s.service.reconcileBilling()).toEqual({ checked: 1, mismatched: 0, applied: 0, failed: 1 });
+    expect(await s.service.billing.reconcile()).toEqual({ checked: 1, mismatched: 0, applied: 0, failed: 1 });
     expect(error.mock.calls.map(call => call.join(' ')))
       .toContain(`[billing] reconcile failed for subscription ${paid.subscription.id} (BillingUnavailable)`);
     // One line per run, written by the schedule (reconcile-schedule.ts) with the report's counts.

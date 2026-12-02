@@ -21,7 +21,7 @@ import { MemoryMailer } from '../../src/webapp/mailer.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
 import { REAL_WEBAPP_ADAPTERS } from '../../src/webapp/real-adapters.js';
-import { WebappService } from '../../src/webapp/service.js';
+import { MembershipService } from '../../src/webapp/memberships.js';
 import type { PlanRecord } from '../../src/webapp/types.js';
 import { StripeBillingProvider } from '../../src/webapp/stripe.js';
 import { fakeStripe } from '../fixtures/stripe.js';
@@ -80,7 +80,7 @@ describe('compose', () => {
     // and the debug login signs in to the very service the app serves.
     expect(tools.webapp!.repository).toBeInstanceOf(InMemoryWebappRepository);
     expect(tools.webapp!.auth).toBeInstanceOf(MockAppAuth);
-    expect(deps.webapp!.service).toBe(tools.webapp!.service);
+    expect(deps.webapp!.services).toBe(tools.webapp!.services);
     expect(deps.webapp!.auth).toBe(tools.webapp!.auth);
     if (mode === 'mock') {
       // A debug reset forgets the durable memory as well.
@@ -247,7 +247,7 @@ describe('compose: the webapp providers', () => {
     expect(tools.webapp!.repository).toBeInstanceOf(InMemoryWebappRepository);
     // Invitations go to memory, for the tests and the debug panel; the response still carries the link.
     expect(tools.webapp!.mailer).toBeInstanceOf(MemoryMailer);
-    expect(deps.webapp!.service).toBeInstanceOf(WebappService);
+    expect(deps.webapp!.services.memberships).toBeInstanceOf(MembershipService);
     for (const factory of [seam.repository, seam.authAdmin, seam.billing, seam.sesSendEmail, seam.resendFetch, project.fetchJwks]) expect(factory).not.toHaveBeenCalled();
     expect(composed.banner).not.toContain('webapp=real');
     expect((await debugPost(composed.app, '/__debug/auth/login', { email: 'owner@firm.com' })).status).toBe(200);
@@ -269,7 +269,7 @@ describe('compose: the webapp providers', () => {
     expect(seam.repository.mock.calls[0]![0]).toBeDefined();
     expect(seam.billing).toHaveBeenCalledWith({ secretKey: 'rk_test_fixture', webhookSecret: 'whsec_fixture', mode: 'test',
       appBaseUrl: 'http://localhost:3000' });
-    const service = deps.webapp!.service as unknown as { deps: { repository: unknown; billing: unknown; scans: unknown; assessments: unknown } };
+    const service = deps.webapp!.services;
     expect(service.deps.repository).toBe(repository);
     expect(service.deps.billing).toBe(billing);
     // The scans it claims are the routed ones, as in the simulated live-debug.
@@ -336,7 +336,7 @@ describe('compose: the webapp providers', () => {
     const deps = appDeps();
     expect(deps.debug).toBeUndefined();
     expect(deps.webapp!.auth).toBeInstanceOf(SupabaseJwtAuth);
-    const service = deps.webapp!.service as unknown as { deps: { scans: unknown; assessments: unknown; isDurableScan?: (id: string) => boolean } };
+    const service = deps.webapp!.services;
     expect(service.deps.scans).toBe(deps.repository);
     expect(deps.repository).toBeInstanceOf(SupabaseRepository);
     expect(service.deps.assessments).toBe(deps.assessmentRepository);

@@ -12,7 +12,7 @@ import type { MockBillingProvider } from '../webapp/billing.js';
 import type { InMemoryWebappRepository } from '../webapp/in-memory.js';
 import type { MemoryMailer } from '../webapp/mailer.js';
 import type { InMemoryAuthAdmin } from '../webapp/auth-admin.js';
-import type { WebappService } from '../webapp/service.js';
+import type { WebappServices } from '../webapp/services.js';
 import type { RoutingAssessmentRepository, RoutingScanRepository } from './isolation.js';
 import { describeDemo, seedDemo, type SeedDeps, type SeededDemo } from './seed.js';
 import { injectDirectory, injectWebsite } from './sources.js';
@@ -70,7 +70,7 @@ export function createDebugTools(options: {
    * them in mock only. With the real providers (DN-13 §3.2) there is none, so those routes do not exist. `mailer` holds the
    * invitations the simulated webapp sent; a reset forgets them with the rest of its memory.
    */
-  webapp?: { auth: MockAppAuth; billing: MockBillingProvider; service: WebappService; repository: InMemoryWebappRepository;
+  webapp?: { auth: MockAppAuth; billing: MockBillingProvider; services: WebappServices; repository: InMemoryWebappRepository;
     mailer?: MemoryMailer; authAdmin?: InMemoryAuthAdmin };
   /** How long a seed request waits before it answers 504; the run itself goes on. */
   seedTimeoutMs?: number;
@@ -206,7 +206,7 @@ export function createDebugTools(options: {
         if (body.data.platformAdmin) await webapp.repository.grantPlatformAdmin(session.user.userId, session.user.userId);
         return c.json(session);
       });
-      // Stands in for Stripe's checkout.session.completed webhook: the event goes through the same service method.
+      // Stands in for Stripe's checkout.session.completed webhook: the event goes through the same BillingService method.
       app.post('/billing/pay', async c => {
         const refused = withoutDebugHeader(c, 'A mock payment');
         if (refused) return refused;
@@ -214,7 +214,7 @@ export function createDebugTools(options: {
         if (!body.success) return c.json({ error: 'invalid_request', message: 'A checkout session id is required' }, 400);
         const event = webapp.billing.pay(body.data.sessionId);
         // After a reset the session may name an organization that no longer exists.
-        if (!event || await webapp.service.applyBillingEvent(event) !== 'applied') {
+        if (!event || await webapp.services.billing.applySimulatedEvent(event) !== 'applied') {
           return c.json({ error: 'conflict', message: 'Unknown or already paid checkout session' }, 409);
         }
         return c.json({ ok: true });

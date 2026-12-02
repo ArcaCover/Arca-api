@@ -19,7 +19,7 @@ import { AssessmentService, type AssessmentAgent } from '../assessment/service.j
 import { assessmentRoutes } from '../assessment/routes.js';
 import type { AppAuth } from '../webapp/auth.js';
 import { notConfiguredWebapp, webappRoutes } from '../webapp/routes.js';
-import type { WebappService } from '../webapp/service.js';
+import type { WebappServices } from '../webapp/services.js';
 
 /** The header that carries pilot's access token. */
 export const PILOT_TOKEN_HEADER = 'X-Arca-Pilot-Token';
@@ -42,7 +42,7 @@ export type AppDeps = {
    * The private webapp (DN-10, DN-13 §7.1): simulated in the debug modes, real in production with WEBAPP_ENABLED=true or in
    * live-debug with WEBAPP_PROVIDERS=real. Without it, as in production by default, every webapp route answers 501.
    */
-  webapp?: { service: WebappService; auth: AppAuth };
+  webapp?: { services: WebappServices; auth: AppAuth };
 };
 export function createApp(deps: AppDeps) {
   const app = new Hono();
