@@ -7,11 +7,12 @@ import { UnderwritingResult, type AnswerValue } from '@arca/contracts';
 import { fixtureResult } from '../../contracts/tests/fixture.js';
 import { underwriting } from '../src/index.js';
 
-const { UNDERWRITING_CONFIG: config, UnderwritingConfig, validateConfig, premium, select, layer1Facts, scoreUnderwriting, renderQuestion,
-  validUnderwritingAnswer, publicResult, BANK, UNDERWRITING_CONFIG_1_1_0, UNDERWRITING_CONFIG_1_2_0, paymentPlans, splitInstallments,
-  roundDollars } = underwriting;
+const { UNDERWRITING_CONFIG: config, UNDERWRITING_CONFIG_1_1_0: config110, UnderwritingConfig, validateConfig, premium, select, layer1Facts,
+  scoreUnderwriting, renderQuestion, validUnderwritingAnswer, publicResult, BANK, UNDERWRITING_CONFIG_1_1_0, UNDERWRITING_CONFIG_1_2_0,
+  UNDERWRITING_CONFIG_1_3_0, paymentPlans, splitInstallments, roundDollars } = underwriting;
 const one = (optionId: string): AnswerValue => ({ kind: 'option', optionId });
 const many = (...optionIds: string[]): AnswerValue => ({ kind: 'options', optionIds });
+const count = (value: number): AnswerValue => ({ kind: 'number', value });
 const BOOKING = 'https://calendly.com/arcacover/discovery';
 const score = (answers: Record<string, AnswerValue>, layer1 = fixtureResult()) =>
   scoreUnderwriting({ config, layer1, answers, assessmentId: 'as_test', completedAt: '2026-11-27T12:00:00.000Z', bookingUrl: BOOKING });
@@ -19,20 +20,29 @@ const score = (answers: Record<string, AnswerValue>, layer1 = fixtureResult()) =
 // The fixture: Smith Law, 5 attorneys, Immigration, Florida, Harvey named on the website, every source answered (HIGH).
 const legalWork = {
   G1: many('G1-legal-research', 'G1-case-software'), G2: many('G2-research'), C1: many('C1-none'), C2: one('C2-yes'),
-  F1: one('F1-6-15'), C3: one('C3-never'), 'P3-1': one('P31-always'), 'P3-2': one('P32-always'), 'DG-1': one('DG1-anon'),
+  F1: one('F1-6-15'), B1: count(5), C3: one('C3-never'), 'P3-1': one('P31-always'), 'P3-2': one('P32-always'), 'DG-1': one('DG1-anon'),
   'P3-3': one('P33-owner'),
 };
 
 describe('config 1.2.0 and its validator', () => {
   it('parses, and the TypeScript validator reproduces the figures of the rules document (§16)', () => {
-    expect(UnderwritingConfig.safeParse(config).success).toBe(true);
-    const report = validateConfig(config);
+    expect(UnderwritingConfig.safeParse(config110).success).toBe(true);
+    const report = validateConfig(config110);
     expect(report.failures).toEqual([]);
     expect(Object.fromEntries(Object.entries(report.budget).map(([p, b]) => [p, b.asked]))).toEqual({ P0: 7, P1: 10, P2: 10, P3: 10, P4: 10 });
     expect(report.bestCase).toEqual({ P0: { aidg: 43, ps: 10, fm: 6 }, P1: { aidg: 40, ps: 10, fm: 6 }, P2: { aidg: 43, ps: 10, fm: 6 },
       P3: { aidg: 44, ps: 10, fm: 6 }, P4: { aidg: 48, ps: 10, fm: 6 } });
     expect(report.floor).toEqual({ P0: 57, P1: 58, P2: 58, P3: 60, P4: 60 });
     expect(Object.values(report.budget).flatMap(b => b.knockoutsDropped)).toEqual([]);
+  });
+  it('1.2.0 adds B1 and one place under the cap, and leaves every scored budget, ceiling and floor of 1.1.0 as it was', () => {
+    expect(UNDERWRITING_CONFIG_1_2_0.config_version).toBe('1.2.0');
+    const report = validateConfig(config), before = validateConfig(config110);
+    expect(report.failures).toEqual([]);
+    expect(report.warnings).toEqual([]);
+    expect(Object.fromEntries(Object.entries(report.budget).map(([p, b]) => [p, b.asked]))).toEqual({ P0: 8, P1: 11, P2: 11, P3: 11, P4: 11 });
+    expect(report.bestCase).toEqual(before.bestCase);
+    expect(report.floor).toEqual(before.floor);
   });
   it('fails a config that breaks an invariant', () => {
     const broken = structuredClone(config);
@@ -101,12 +111,12 @@ describe('pricing (§14 worked examples)', () => {
 describe('selection (§7, §8)', () => {
   const facts = layer1Facts(fixtureResult(), config);
   it('asks only the questions before the profile until G1 and G2 are answered', () => {
-    expect(select(config, facts, {}).asked).toEqual(['G1', 'G2', 'C1', 'C2', 'F1']);
+    expect(select(config, facts, {}).asked).toEqual(['G1', 'G2', 'C1', 'C2', 'F1', 'B1']);
   });
-  it('selects the P3 set, capped at 10, and drops the rest for the cap', () => {
+  it('selects the P3 set, capped at 11, and drops the rest for the cap', () => {
     const selection = select(config, facts, legalWork);
     expect(selection.profile).toBe('P3');
-    expect(selection.asked).toEqual(['G1', 'G2', 'C1', 'C2', 'F1', 'C3', 'P3-1', 'P3-2', 'DG-1', 'P3-3']);
+    expect(selection.asked).toEqual(['G1', 'G2', 'C1', 'C2', 'F1', 'B1', 'C3', 'P3-1', 'P3-2', 'DG-1', 'P3-3']);
     expect(selection.dropped.filter(d => d.reason === 'cap').map(d => d.id)).toEqual(['P3-4', 'E-immigration']);
     expect(selection.knockoutDropped).toBe(false);
   });
@@ -130,7 +140,7 @@ describe('selection (§7, §8)', () => {
     const noAreas = layer1Facts(layer1, config);
     const answers = { G1: many('G1-legal-research'), G2: many('G2-filings'), F2: many('F2-litigation') };
     const selection = select(config, noAreas, answers);
-    expect(selection.asked.slice(0, 6)).toEqual(['G1', 'G2', 'C1', 'C2', 'F1', 'F2']);
+    expect(selection.asked.slice(0, 7)).toEqual(['G1', 'G2', 'C1', 'C2', 'F1', 'B1', 'F2']);
     expect(selection.areaQuestion).toBe('E-litigation');
   });
   it('refers a firm when the cap drops a question that can knock out (Bar lookup failed, P4)', () => {
@@ -160,6 +170,36 @@ describe('selection (§7, §8)', () => {
         if (entry.type !== 'text') expect(Object.keys(entry.options).sort(), id).toEqual(question.options.map(o => o.id).sort());
       }
     }
+  });
+});
+
+describe('B1, the exact attorney count (config 1.2.0)', () => {
+  const facts = layer1Facts(fixtureResult(), config);
+  it('asks it as a number from 1 to 500, worded with the firm, offering the count the website showed', () => {
+    expect(renderQuestion(config, facts, {}, 'B1')).toMatchObject({ type: 'number', options: null, scored: false,
+      text: 'How many actively licensed attorneys does Smith Law have today?', number: { min: 1, max: 500, unit: 'attorneys' },
+      suggestedAnswer: { kind: 'number', value: 5 } });
+  });
+  it('accepts only a whole number within its bounds', () => {
+    expect(validUnderwritingAnswer(config, 'B1', count(12))).toBe(true);
+    for (const value of [0, 501, 2.5]) expect(validUnderwritingAnswer(config, 'B1', count(value)), String(value)).toBe(false);
+    expect(validUnderwritingAnswer(config, 'B1', one('F1-2-5'))).toBe(false);
+  });
+  it('prices the premium on the exact count, never an assumed one', () => {
+    const result = score({ ...legalWork, B1: count(8) });
+    if (result.outcome.type !== 'quote') throw new Error('expected a quote');
+    expect(result.outcome.quote.buildUp).toMatchObject({ attorneys: 8, supportStaff: 3, attorneyCountAssumed: false });
+    expect(result.audit?.questionsAsked.find(q => q.id === 'B1')).toMatchObject({ answerText: '8 attorneys', pointsApplied: 0, optionIds: [] });
+    expect(result.flags).not.toContain('ATTORNEY_COUNT_ASSUMED');
+  });
+  it('lowers confidence when the firm reports fewer attorneys than its website lists', () => {
+    const result = score({ ...legalWork, B1: count(3) });
+    expect(result.confidence.level).toBe('MEDIUM');
+    expect(result.confidence.contradictions).toContainEqual({ layer1Said: 'The website lists 5 attorneys', firmSaid: '3 actively licensed attorneys' });
+  });
+  it('does not finish an assessment whose attorney count is missing', () => {
+    const { B1: _missing, ...unanswered } = legalWork;
+    expect(score(unanswered).audit?.decisionRuleFired).toBe('abandoned');
   });
 });
 
@@ -213,7 +253,7 @@ describe('the result (§10–§15)', () => {
     expect(unsized.outcome.type).toBe('schedule');
   });
   it('treats a claim of no tools against Layer 1’s sighting as LOW, not P0', () => {
-    const result = score({ G1: many('G1-none'), G2: many('G2-nowhere'), C1: many('C1-none'), C2: one('C2-yes'), F1: one('F1-2-5') });
+    const result = score({ G1: many('G1-none'), G2: many('G2-nowhere'), C1: many('C1-none'), C2: one('C2-yes'), F1: one('F1-2-5'), B1: count(5) });
     expect(result.exposure.usageProfile).toBe('P3');
     expect(result.confidence.level).toBe('LOW');
     expect(result.audit?.decisionRuleFired).toBe('abandoned');
@@ -221,7 +261,7 @@ describe('the result (§10–§15)', () => {
   it('awards the verified P0 points to a firm with no automation that the website confirms', () => {
     const layer1 = fixtureResult();
     layer1.signals.website.W2_aiInServices = { found: false, tools: [], points: 0 };
-    const result = score({ G1: many('G1-none'), G2: many('G2-nowhere'), C1: many('C1-none'), C2: one('C2-yes'), F1: one('F1-2-5'),
+    const result = score({ G1: many('G1-none'), G2: many('G2-nowhere'), C1: many('C1-none'), C2: one('C2-yes'), F1: one('F1-2-5'), B1: count(5),
       'P0-1': one('P01-no-plans'), 'P0-2': one('P02-own') }, layer1);
     expect(result.exposure.usageProfile).toBe('P0');
     expect(result.categories[0]?.layer2).toBe(43);
@@ -264,24 +304,25 @@ describe('the result (§10–§15)', () => {
   });
 });
 
-describe('payment plans (config 1.2.0)', () => {
-  const terms = UNDERWRITING_CONFIG_1_2_0.payment!;
-  it('adds the payment and policy blocks to 1.1.0 and changes nothing else', () => {
-    expect(UNDERWRITING_CONFIG_1_1_0.config_version).toBe('1.1.0');
-    expect(UNDERWRITING_CONFIG_1_1_0.payment).toBeUndefined();
-    expect(UNDERWRITING_CONFIG_1_1_0.policy).toBeUndefined();
-    expect(config).toBe(UNDERWRITING_CONFIG_1_2_0);
+describe('payment plans (config 1.3.0)', () => {
+  const terms = UNDERWRITING_CONFIG_1_3_0.payment!;
+  it('adds the payment and policy blocks to 1.2.0 and changes nothing else', () => {
+    for (const earlier of [UNDERWRITING_CONFIG_1_1_0, UNDERWRITING_CONFIG_1_2_0]) {
+      expect(earlier.payment).toBeUndefined();
+      expect(earlier.policy).toBeUndefined();
+    }
+    expect(config).toBe(UNDERWRITING_CONFIG_1_3_0);
     expect(terms).toEqual({ annual_discount_pct: 0.10, installment_count: 12, installment_surcharge_pct: 0, policy_term_days: 365 });
-    expect(UNDERWRITING_CONFIG_1_2_0.policy).toEqual({ number_state: 'FL' });
-    const { payment: _p, policy: _n, config_version: _v, _comment: _c, ...rest } = UNDERWRITING_CONFIG_1_2_0;
-    const { config_version: _v1, _comment: _c1, ...before } = UNDERWRITING_CONFIG_1_1_0;
+    expect(UNDERWRITING_CONFIG_1_3_0.policy).toEqual({ number_state: 'FL' });
+    const { payment: _p, policy: _n, config_version: _v, _comment: _c, ...rest } = UNDERWRITING_CONFIG_1_3_0;
+    const { config_version: _v1, _comment: _c1, ...before } = UNDERWRITING_CONFIG_1_2_0;
     expect(rest).toEqual(before);
-    expect(validateConfig(UNDERWRITING_CONFIG_1_2_0).failures).toEqual([]);
+    expect(validateConfig(UNDERWRITING_CONFIG_1_3_0).failures).toEqual([]);
   });
   it('rejects a payment block without a policy block, and the reverse', () => {
-    const { policy: _policy, ...noPolicy } = UNDERWRITING_CONFIG_1_2_0;
+    const { policy: _policy, ...noPolicy } = UNDERWRITING_CONFIG_1_3_0;
     expect(UnderwritingConfig.safeParse(noPolicy).success).toBe(false);
-    expect(UnderwritingConfig.safeParse({ ...UNDERWRITING_CONFIG_1_1_0, policy: { number_state: 'FL' } }).success).toBe(false);
+    expect(UnderwritingConfig.safeParse({ ...UNDERWRITING_CONFIG_1_2_0, policy: { number_state: 'FL' } }).success).toBe(false);
   });
   it.each([1500, 10_000, 10_001, 10_855, 12_707, 99_999, 218_347, 1_000_003])('splits %i into instalments that add up exactly', total => {
     for (const count of [1, 2, 3, 7, 12]) {
@@ -325,14 +366,14 @@ describe('payment plans (config 1.2.0)', () => {
     expect(off.outcome.quote.limits.every(limit => !('paymentOptions' in limit))).toBe(true);
     expect(off).toEqual(underwriting.withoutPaymentOptions(on));
   });
-  it('keeps a 1.1.0 quote without payment plans, as it was scored', () => {
-    const result = scoreUnderwriting({ config: UNDERWRITING_CONFIG_1_1_0, layer1: fixtureResult(), answers: legalWork,
+  it('keeps a 1.2.0 quote without payment plans, as it was scored', () => {
+    const result = scoreUnderwriting({ config: UNDERWRITING_CONFIG_1_2_0, layer1: fixtureResult(), answers: legalWork,
       assessmentId: 'as_test', completedAt: '2026-11-27T12:00:00.000Z', bookingUrl: BOOKING });
     if (result.outcome.type !== 'quote') throw new Error('expected a quote');
     expect(result.outcome.quote.limits.every(limit => !('paymentOptions' in limit))).toBe(true);
   });
   it('fails a config whose instalments fall under a dollar on the minimum premium', () => {
-    const broken = { ...UNDERWRITING_CONFIG_1_2_0, payment: { ...terms, installment_count: 2000 } };
+    const broken = { ...UNDERWRITING_CONFIG_1_3_0, payment: { ...terms, installment_count: 2000 } };
     expect(validateConfig(broken).failures.map(f => f.check)).toEqual(['payment-split']);
   });
 });

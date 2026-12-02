@@ -24,7 +24,7 @@ import { MockBillingProvider } from '../../src/webapp/billing.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
 import { webappRoutes } from '../../src/webapp/routes.js';
-import { WebappService } from '../../src/webapp/service.js';
+import { composeWebapp } from '../../src/webapp/services.js';
 
 const secret = 's'.repeat(40);
 const origin = 'http://localhost:3000';
@@ -498,7 +498,7 @@ describe('the webapp API in mock', () => {
 
     it('walks every webapp route', () => {
       // The routes the router really registers under /orgs/:id and /admin/, so a route added later without a row fails here.
-      const router = webappRoutes({ auth: new MockAppAuth(secret), service: new WebappService({ repository: new InMemoryWebappRepository(DEFAULT_PLANS),
+      const router = webappRoutes({ auth: new MockAppAuth(secret), services: composeWebapp({ repository: new InMemoryWebappRepository(DEFAULT_PLANS),
         scans: new InMemoryRepository(), assessments: new InMemoryAssessmentRepository(), billing: new MockBillingProvider(origin),
         sessionSecret: secret, appBaseUrl: origin }) });
       const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -873,14 +873,14 @@ describe('the demo seed', () => {
     const repository = new InMemoryWebappRepository(DEFAULT_PLANS);
     const billing = new MockBillingProvider(origin);
     const auth = new MockAppAuth(secret);
-    const service = new WebappService({ repository, scans, assessments, billing, sessionSecret: secret, appBaseUrl: origin });
+    const service = composeWebapp({ repository, scans, assessments, billing, sessionSecret: secret, appBaseUrl: origin });
     const real = new InProcessPipeline({ ...mockSources(), repository: scans, timeoutMs: 600_000 });
     const run = vi.fn(async (input: Parameters<InProcessPipeline['run']>[0]) => { await options.hold; return real.run(input); });
     const debug = createDebugTools({ mode: 'mock', sources: mockSources(), scans, assessments, pipelineTimeoutMs: 600_000,
       describe: { mode: 'mock', sourceMode: 'mock', storageBackend: 'memory', websiteEvidenceProvider: 'mock', assessmentPlanner: 'rules',
         signalLlmModel: null, inUse: { openai: false, apify: false, supabase: false }, webapp: 'simulated', billing: 'simulated' },
-      webapp: { auth, billing, service, repository }, seedTimeoutMs: options.seedTimeoutMs });
-    const { app } = createApp({ repository: scans, assessmentRepository: assessments, debug, webapp: { service, auth }, pipeline: { run },
+      webapp: { auth, billing, services: service, repository }, seedTimeoutMs: options.seedTimeoutMs });
+    const { app } = createApp({ repository: scans, assessmentRepository: assessments, debug, webapp: { services: service, auth }, pipeline: { run },
       domainResolver: new PublicDomainResolver(async () => {}), sessionSecret: secret, corsOrigins: [origin], clientIp: () => '127.0.0.1' });
     const seed = () => app.request('/__debug/seed', { method: 'POST', headers: { [DEBUG_REQUEST_HEADER]: '1' } });
     return { app, debug, repository, run, seed };
@@ -1208,10 +1208,10 @@ describe('live-debug: real scans, a simulated webapp held in memory', () => {
     const repository = new InMemoryWebappRepository(DEFAULT_PLANS);
     const billing = new MockBillingProvider(origin);
     const auth = new MockAppAuth(secret);
-    const service = new WebappService({ repository, scans, assessments, billing, sessionSecret: secret, appBaseUrl: origin });
+    const service = composeWebapp({ repository, scans, assessments, billing, sessionSecret: secret, appBaseUrl: origin });
     const debug = createDebugTools({ mode: 'live-debug', describe: description, sources: mockSources(), scans, assessments,
-      pipelineTimeoutMs: 600_000, webapp: { auth, billing, service, repository } });
-    const build = () => createApp({ repository: scans, assessmentRepository: assessments, debug, webapp: { service, auth },
+      pipelineTimeoutMs: 600_000, webapp: { auth, billing, services: service, repository } });
+    const build = () => createApp({ repository: scans, assessmentRepository: assessments, debug, webapp: { services: service, auth },
       pipeline: new InProcessPipeline({ ...mockSources(), repository: scans, timeoutMs: 600_000 }),
       domainResolver: new PublicDomainResolver(async () => {}), sessionSecret: secret, corsOrigins: [origin], clientIp: () => '127.0.0.1' });
     return { assessments, debug, build };

@@ -14,7 +14,7 @@ const many = (...optionIds: string[]): AnswerValue => ({ kind: 'options', option
 // A well-run small firm that uses AI for legal work under review: the answers that end in a quote.
 const quoteAnswers: Record<string, AnswerValue> = {
   G1: many('G1-legal-research', 'G1-case-software'), G2: many('G2-research'), C1: many('C1-none'), C2: one('C2-yes'),
-  F1: one('F1-6-15'), C3: one('C3-never'), 'P3-1': one('P31-always'), 'P3-2': one('P32-always'), 'DG-1': one('DG1-anon'),
+  F1: one('F1-6-15'), B1: { kind: 'number', value: 5 }, C3: one('C3-never'), 'P3-1': one('P31-always'), 'P3-2': one('P32-always'), 'DG-1': one('DG1-anon'),
   'P3-3': one('P33-owner'), 'P1-1': one('P11-review-before'), 'P1-2': one('P12-isolated'), 'P1-4': one('P14-reviewed'),
 };
 const firstOption = (question: RenderedQuestion): AnswerValue => question.type === 'multi_select'

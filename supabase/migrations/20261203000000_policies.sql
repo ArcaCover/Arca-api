@@ -1,4 +1,4 @@
--- Policies issued from bank 4.0 quotes (config 1.2.0). One assessment issues at most one policy.
+-- Policies issued from bank 4.0 quotes (config 1.3.0). One assessment issues at most one policy.
 -- The policy number comes from a database sequence, never from application code, so it is unique under concurrency.
 -- Every write goes through the service-role-only issue_policy RPC, as assessments go through theirs.
 --

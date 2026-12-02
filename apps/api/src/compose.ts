@@ -26,7 +26,7 @@ import { InMemoryWebappRepository } from './webapp/in-memory.js';
 import { MailInvitationNotifier } from './webapp/invitation-email.js';
 import { MemoryMailer, ResendMailer, SesMailer } from './webapp/mailer.js';
 import { DEFAULT_PLANS, catalogIdsOf, priceColumnOf } from './webapp/plans.js';
-import { WebappService } from './webapp/service.js';
+import { composeWebapp } from './webapp/services.js';
 import { REAL_WEBAPP_ADAPTERS, type RealWebappAdapters, type StorageClient } from './webapp/real-adapters.js';
 import type { ReconcileReport } from './webapp/billing-events.js';
 import type { WebappRepository } from './webapp/types.js';
@@ -44,11 +44,12 @@ function simulatedWebapp(env: ReturnType<typeof loadEnv>, scans: RoutingScanRepo
   const mailer = new MemoryMailer();
   // Enrolling and closing accounts act on a simulated Auth whose users have the simulated login's ids (DN-13 T7, T11).
   const authAdmin = new InMemoryAuthAdmin(mockUserIdFor);
-  const service = new WebappService({ repository, scans, assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET,
+  // One set of services per webapp: the routes, the debug tools and the reconciliation share its queues and limits.
+  const services = composeWebapp({ repository, scans, assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET,
     appBaseUrl: env.APP_BASE_URL, authAdmin, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }),
     // A scan with an injected fault lives in memory only, so it can never belong to an organization.
     isDurableScan: scanId => !scans.isIsolated(scanId) });
-  return { repository, billing, service, mailer, authAdmin, auth: new MockAppAuth(env.SESSION_TOKEN_SECRET) };
+  return { repository, billing, services, mailer, authAdmin, auth: new MockAppAuth(env.SESSION_TOKEN_SECRET) };
 }
 
 /**
@@ -76,10 +77,10 @@ async function realWebapp(env: ReturnType<typeof loadEnv>, adapters: RealWebappA
   const client = deps.client();
   const repository = adapters.repository!(client);
   await requireCatalogPrices(env, repository, billing);
-  const service = new WebappService({ repository, authAdmin: adapters.authAdmin!(client), scans: deps.scans,
+  const services = composeWebapp({ repository, authAdmin: adapters.authAdmin!(client), scans: deps.scans,
     assessments: deps.assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET, appBaseUrl: env.APP_BASE_URL,
     isDurableScan: deps.isDurableScan, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }) });
-  return { service, auth };
+  return { services, auth };
 }
 
 /**
@@ -218,7 +219,7 @@ export async function compose(env: ReturnType<typeof loadEnv>,
       ? () => { durable.clear(); durableAssessments.clear(); } : undefined }) : undefined;
   const clientIps = new WeakMap<Request, string>();
   const { app, drain, recoverAssessments } = createApp({ repository, assessmentRepository, domainResolver, debug, assessmentAgent,
-    webapp: webapp && { service: webapp.service, auth: webapp.auth },
+    webapp: webapp && { services: webapp.services, auth: webapp.auth },
     pipeline: new InProcessPipeline({ ...sources, repository, timeoutMs: env.PIPELINE_TIMEOUT_MS, spendWatch }),
     sessionSecret: env.SESSION_TOKEN_SECRET, corsOrigins: env.corsOrigins,
     pilotAccessToken: env.ARCA_DEPLOYMENT === 'aws-pilot' ? env.PILOT_ACCESS_TOKEN?.trim() : undefined,
@@ -236,6 +237,6 @@ export async function compose(env: ReturnType<typeof loadEnv>,
     + (mode === 'production' ? '' : ` (debug routes on ${listenHostname(mode)} only)`)
     + (guards.length ? ` spend guards: ${guards.join(', ')}` : '')
     + (env.overridden.length ? ` overrides: ${env.overridden.join(', ')}` : '');
-  const reconcileBilling = env.webapp === 'real' && webapp ? () => webapp.service.reconcileBilling() : null;
+  const reconcileBilling = env.webapp === 'real' && webapp ? () => webapp.services.billing.reconcile() : null;
   return { app, drain, recoverAssessments, repository, apify, banner, clientIps, reconcileBilling };
 }

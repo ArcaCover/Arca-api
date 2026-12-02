@@ -79,7 +79,7 @@ Cuando el back cambia, se vuelve a grabar:
 
 ## Emisión de pólizas: `BINDING_ENABLED`
 
-La emisión crea registros reales de póliza sin cobrar nada (no hay carrier). Por eso es un interruptor del despliegue, como
+La emisión (config 1.3.0) crea registros reales de póliza sin cobrar nada (no hay carrier). Por eso es un interruptor del despliegue, como
 `WEBAPP_ENABLED`, y no un parámetro del config de underwriting: el config se congela en cada assessment, el interruptor no.
 
 | Dónde | Valor |

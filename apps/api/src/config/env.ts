@@ -52,7 +52,7 @@ const EnvSchema = z.object({
   STRIPE_WEBHOOK_SECRET: z.preprocess(blankAsUnset, z.string().trim().optional()),
   // Lets production run on a test key, for a rehearsal on the host before the launch. It never lets a live key run elsewhere.
   STRIPE_ALLOW_TEST_MODE: z.preprocess(blankAsUnset, z.enum(['true', 'false']).default('false')),
-  // Whether this deployment issues policies (config 1.2.0). An operational switch, like WEBAPP_ENABLED: a policy is a real record
+  // Whether this deployment issues policies (config 1.3.0). An operational switch, like WEBAPP_ENABLED: a policy is a real record
   // and nothing is charged until a carrier backs it, so the public site keeps it off. Unset means on in mock, off elsewhere.
   BINDING_ENABLED: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
   // How the back sends its own emails (invitations, DN-13 §4.6). memory keeps them in the process (the debug modes' default);

@@ -8,7 +8,8 @@ import type { UnderwritingConfig } from './config.js';
  * for a client or a future conversation all feed it the same way, and a stored assessment can be scored again under a
  * later config.
  */
-export const UNDERWRITING_SCORING_VERSION = 'underwriting-4.0-engine-1';
+// engine-2: B1, the exact attorney count, prices the premium (config 1.2.0).
+export const UNDERWRITING_SCORING_VERSION = 'underwriting-4.0-engine-2';
 export type Answers = Record<string, AnswerValue>;
 export type Profile = 'P0' | 'P1' | 'P2' | 'P3' | 'P4';
 type Category = 'aidg' | 'ps' | 'fm';
@@ -83,6 +84,8 @@ function toolOption(name: string, config: UnderwritingConfig): string | null {
 
 const selected = (answer: AnswerValue | undefined): string[] =>
   !answer ? [] : answer.kind === 'option' ? [answer.optionId] : answer.kind === 'options' ? answer.optionIds : [];
+/** The attorney count the firm gave in B1, or null before it answers. */
+export const reportedAttorneys = (answers: Answers): number | null => answers.B1?.kind === 'number' ? answers.B1.value : null;
 
 export type Classification = {
   profile: Profile;
@@ -219,11 +222,17 @@ function bankEntry(id: string, facts: Layer1Facts) {
 export function renderQuestion(config: UnderwritingConfig, facts: Layer1Facts, answers: Answers, id: string): RenderedQuestion {
   const entry = bankEntry(id, facts), question = config.questions[id]!;
   const domain = question.category ? CATEGORY_KEY[question.category] : 'firm_profile';
+  const isNumber = entry.type === 'number';
+  // The count the website showed, offered as the answer when it fits the bounds; the firm confirms or corrects it.
+  const suggested = isNumber && facts.attorneys !== null && facts.attorneys >= question.min! && facts.attorneys <= question.max!
+    ? { kind: 'number' as const, value: facts.attorneys } : null;
   return RenderedQuestion.parse({
     id, domain, domainLabel: DOMAIN_LABELS[domain], type: entry.type, text: questionText(entry, slots(config, facts, answers)),
     help: entry.help, context: null, scored: question.category !== null && !question.open, evidence: [],
-    options: entry.type === 'text' ? null : question.options.map(o => ({ id: o.id, label: entry.options[o.id]!, exclusive: o.exclusive ?? false })),
-    scale: null, number: null, textInput: entry.type === 'text' ? { maxLength: OPEN_ANSWER_MAX_LENGTH } : null, suggestedAnswer: null,
+    options: entry.type === 'text' || isNumber ? null
+      : question.options.map(o => ({ id: o.id, label: entry.options[o.id]!, exclusive: o.exclusive ?? false })),
+    scale: null, number: isNumber ? { min: question.min!, max: question.max!, unit: entry.unit ?? '' } : null,
+    textInput: entry.type === 'text' ? { maxLength: OPEN_ANSWER_MAX_LENGTH } : null, suggestedAnswer: suggested,
   });
 }
 export function validUnderwritingAnswer(config: UnderwritingConfig, id: string, answer: AnswerValue): boolean {
@@ -231,6 +240,9 @@ export function validUnderwritingAnswer(config: UnderwritingConfig, id: string, 
   if (!question || !entry) return false;
   const known = (option: string) => question.options.some(o => o.id === option);
   if (entry.type === 'text') return answer.kind === 'text' && answer.value.length <= OPEN_ANSWER_MAX_LENGTH;
+  if (entry.type === 'number') {
+    return answer.kind === 'number' && Number.isInteger(answer.value) && answer.value >= question.min! && answer.value <= question.max!;
+  }
   if (entry.type === 'single_select') return answer.kind === 'option' && known(answer.optionId);
   if (answer.kind !== 'options' || new Set(answer.optionIds).size !== answer.optionIds.length || !answer.optionIds.every(known)) return false;
   return answer.optionIds.length === 1 || !answer.optionIds.some(option => question.options.find(o => o.id === option)!.exclusive);
@@ -299,7 +311,7 @@ export function premium(config: UnderwritingConfig, input: PremiumInput) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Payment plans (config 1.2.0)
+// Payment plans (config 1.3.0)
 
 export type PaymentTerms = NonNullable<UnderwritingConfig['payment']>;
 export type PaymentPlan = {
@@ -375,7 +387,9 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
     if (question.category) layer2[question.category] += points;
     const entry = bankEntry(id, facts);
     asked.push({ id, optionIds: selected(answer), questionTextAsAsked: questionText(entry, textSlots),
-      answerText: answer.kind === 'text' ? answer.value : selected(answer).map(o => entry.options[o] ?? o).join('; '),
+      answerText: answer.kind === 'text' ? answer.value : answer.kind === 'number'
+        ? `${answer.value} ${answer.value === 1 ? (entry.unit ?? '').replace(/s$/, '') : entry.unit ?? ''}`.trim()
+        : selected(answer).map(o => entry.options[o] ?? o).join('; '),
       pointsApplied: points, category: question.category ? CATEGORY_KEY[question.category] : null });
   }
   const p0 = config.profiles.P0;
@@ -398,6 +412,10 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
   const contradictions = [...(classification?.contradictions ?? [])];
   const f1 = selected(answers.F1)[0];
   const people = f1 ? config.f1_people[f1] : undefined;
+  const reported = reportedAttorneys(answers);
+  if (reported !== null && facts.attorneys !== null && reported < facts.attorneys) {
+    contradictions.push({ layer1Said: `The website lists ${facts.attorneys} attorneys`, firmSaid: `${reported} actively licensed attorneys` });
+  }
   if (people?.max != null && facts.attorneys !== null && facts.attorneys > people.max) {
     contradictions.push({ layer1Said: `The website lists ${facts.attorneys} attorneys`, firmSaid: `${BANK.F1!.options[f1!]} people work at the firm` });
   }
@@ -409,7 +427,8 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
   if (!people) toLow('f1_unanswered');
 
   // Exposure: size and area set how high the score must be (§13).
-  const totalPeople = Math.max(people?.count ?? (facts.attorneys !== null ? Math.ceil(facts.attorneys / config.pricing.default_attorney_share) : 1), facts.attorneys ?? 0);
+  const knownAttorneys = reported ?? facts.attorneys;
+  const totalPeople = Math.max(people?.count ?? (knownAttorneys !== null ? Math.ceil(knownAttorneys / config.pricing.default_attorney_share) : 1), knownAttorneys ?? 0);
   const sizeBand = config.exposure.size_bands.find(b => b.max_people === null || totalPeople <= b.max_people)!.band;
   const areas = areaKeysFromAnswers(config, facts, answers);
   const primary = primaryArea(config, areas.length ? areas : ['other']);
@@ -465,10 +484,10 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
 
   let outcome: UnderwritingResult['outcome'];
   if (decision.kind === 'AUTO_BIND' || decision.kind === 'CONDITIONS') {
-    const attorneys = facts.attorneys ?? Math.max(1, Math.round((people!.count) * config.pricing.default_attorney_share));
+    const attorneys = knownAttorneys ?? Math.max(1, Math.round((people!.count) * config.pricing.default_attorney_share));
     const total = Math.max(people!.count, attorneys);
     const priceFor = (limit: number) => premium(config, { attorneys, supportStaff: total - attorneys,
-      attorneyCountAssumed: facts.attorneys === null, peopleCountLowerBound: people!.max === null, areas: areas.length ? areas : ['other'],
+      attorneyCountAssumed: knownAttorneys === null, peopleCountLowerBound: people!.max === null, areas: areas.length ? areas : ['other'],
       primary, score, confidence: level as 'HIGH' | 'MEDIUM', limit, state: facts.state });
     const limits = Object.keys(config.pricing.limit_factors).map(Number).sort((a, b) => a - b);
     outcome = { type: 'quote', quote: { currency: 'USD', indicative: true, defaultLimit: config.pricing.default_limit,

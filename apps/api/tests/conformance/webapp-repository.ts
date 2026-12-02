@@ -48,7 +48,7 @@ const profileRecordOf = (orgId: string, createdBy: string, patch: Partial<OrgPro
   const at = tick();
   return { org_id: orgId, contact_name: 'Ana Smith', contact_role: 'managing_partner', contact_phone: '+1 (305) 555-0100', legal_name: 'Smith & Co LLP',
     ein: '12-3456789', address_line1: '100 Main St', address_city: 'Miami', address_state: 'FL', address_postal_code: '33101-1234', address_country: 'US',
-    attorney_range: '6-20', practice_states: ['FL', 'NY', 'DC'], created_by: createdBy, created_at: at, updated_at: at, ...patch };
+    attorney_range: '6-20', attorney_count: 12, practice_states: ['FL', 'NY', 'DC'], created_by: createdBy, created_at: at, updated_at: at, ...patch };
 };
 const analysisOf = (orgId: string, scanId: string): OrgAnalysisRecord => ({ org_id: orgId, scan_id: scanId, assessment_id: null,
   claimed_by: uuid(), claimed_at: tick() });

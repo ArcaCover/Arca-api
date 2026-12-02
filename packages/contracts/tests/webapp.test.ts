@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ACTION_STATUSES, ATTORNEY_RANGES, AUDIT_ACTOR_KINDS, ActionItemView, CheckoutSessionRequest, CreateOrgWithProfileRequest,
+  ACTION_STATUSES, ATTORNEY_COUNT_MAX, ATTORNEY_COUNT_MIN, ATTORNEY_RANGES, attorneyRangeOf, AUDIT_ACTOR_KINDS, ActionItemView, CheckoutSessionRequest, CreateOrgWithProfileRequest,
   EmbeddedCheckoutResponse, ORG_CONTACT_ROLES, OrgProfileInput, US_STATES, ActionPlanResponse, ActivityActor, ActivityEventView, ActivityPage,
   AdminAuditEventView, AdminAuditPage, AdminMetricsView, AdminOrgDetailView, AdminOrgView, AnalysisView, AttachAnalysisRequest, BILLING_STATUSES,
   BillingSyncRequest, BillingView,
@@ -634,6 +634,16 @@ describe('the pre-checkout: the firm profile and the embedded Checkout (DN-13 §
       ['a field it does not know', { ...profile, website: 'smith.law' }],
     ];
     for (const [why, value] of refused) expect(OrgProfileInput.safeParse(value).success, why).toBe(false);
+  });
+
+  it('OrgProfileInput takes the exact attorney count (0.6.2), still accepts the band a form of 0.6.1 sends, and needs one of them', () => {
+    const { attorneyRange: _band, ...withoutBand } = profile;
+    expect(OrgProfileInput.parse({ ...withoutBand, attorneyCount: 12 })).toEqual({ ...withoutBand, attorneyCount: 12 });
+    expect(OrgProfileInput.safeParse(profile).success).toBe(true);
+    expect(OrgProfileInput.safeParse(withoutBand).success).toBe(false);
+    for (const count of [0, 501, 2.5, '12']) expect(OrgProfileInput.safeParse({ ...withoutBand, attorneyCount: count }).success, String(count)).toBe(false);
+    expect([1, 2, 5, 6, 20, 21, 50, 51, 500].map(attorneyRangeOf)).toEqual(['1', '2-5', '2-5', '6-20', '6-20', '21-50', '21-50', '50+', '50+']);
+    expect([ATTORNEY_COUNT_MIN, ATTORNEY_COUNT_MAX]).toEqual([1, 500]);
   });
 
   it('CreateOrgWithProfileRequest is the old request with an optional profile, so callers without one keep working', () => {

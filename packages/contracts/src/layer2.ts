@@ -111,7 +111,7 @@ export const PremiumBuildUp = z.object({
   confidenceLoad: z.number().positive(), limitFactor: z.number().positive(), jurisdictionFactor: z.number().positive(),
   minimumApplied: z.boolean(),
 }).strict();
-/** One way to pay a limit's annual premium (config 1.2.0). Every amount is whole dollars, computed by the back. */
+/** One way to pay a limit's annual premium (config 1.3.0). Every amount is whole dollars, computed by the back. */
 export const PaymentOptionId = z.enum(['annual', 'monthly']);
 export type PaymentOptionId = z.infer<typeof PaymentOptionId>;
 export const PaymentOption = z.object({
@@ -127,7 +127,7 @@ export const PaymentOption = z.object({
   savingsAmount: z.number().int().nonnegative(),
 }).strict();
 export type PaymentOption = z.infer<typeof PaymentOption>;
-/** One limit of a quote. `paymentOptions` is absent on quotes scored before config 1.2.0. */
+/** One limit of a quote. `paymentOptions` is absent on quotes scored before config 1.3.0. */
 export const QuoteLimit = z.object({
   limit: z.number().int().positive(), annualPremium: z.number().int().positive(),
   paymentOptions: z.array(PaymentOption).optional(),

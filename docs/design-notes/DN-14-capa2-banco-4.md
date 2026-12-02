@@ -139,13 +139,13 @@ Decidido por Jesús:
 
 Detalle y estado en `docs/deployment/ENVIRONMENTS.md`.
 
-## 6. Formas de pago y emisión de pólizas (config 1.2.0, contratos 0.7.0)
+## 6. Formas de pago y emisión de pólizas (config 1.3.0, contratos 0.7.0)
 
 Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
 
-- **Config 1.2.0** = 1.1.0 + `payment` (`annual_discount_pct` 0.10, `installment_count` 12, `installment_surcharge_pct` 0,
+- **Config 1.3.0** = 1.2.0 (B1, en `main`) + `payment` (`annual_discount_pct` 0.10, `installment_count` 12, `installment_surcharge_pct` 0,
   `policy_term_days` 365) + `policy.number_state` 'FL'. Son términos de negocio, iguales en pilot y producción, pendientes
-  del Insurance Advisor. La 1.1.0 queda intacta. Los dos bloques van juntos (el schema y los dos validadores lo exigen).
+  del Insurance Advisor. La 1.1.0 y la 1.2.0 quedan intactas. Los dos bloques van juntos (el schema y los dos validadores lo exigen).
 - **Cuotas**: total mensual = `round(prima × (1 + recargo))`, repartido en enteros; el residuo va en la **primera** cuota
   (`firstInstallmentAmount`), nunca en la última. Si divide exacto, primera = regular. Redondeo half-up con seis decimales
   previos (`roundDollars`), igual en `validate_capa2.py` con `Decimal`.
@@ -156,7 +156,7 @@ Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
   póliza. Lock por assessment en la RPC: un doble clic no consume número. `UNIQUE (assessment_id)` como respaldo.
 - **Montos**: se recalculan repitiendo el motor sobre el config, la Capa 1 y las respuestas congelados; el request solo
   elige límite y plan. Si la repetición no da la prima cotizada, la emisión falla (500) en vez de emitir otra cifra.
-- **Assessments con 1.1.0**: 409, sin opciones de pago ni póliza. Aplicarles 1.2.0 rompería el snapshot.
+- **Assessments con 1.1.0 o 1.2.0**: 409, sin opciones de pago ni póliza. Aplicarles 1.3.0 rompería el snapshot.
 - **Sin cobro**: no hay carrier. El paso de cobro irá entre la validación y la emisión; el resto no cambia.
 
 - **`BINDING_ENABLED`** (interruptor del despliegue, no del config): apagado en producción, encendido en pilot y, por
@@ -169,7 +169,7 @@ Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
 
 - La sesión de la firma dura 24 h (`service.ts`, `410 expired`): una firma que tarda dos días en decidir pierde la
   cotización. Arreglarlo bien pide reingreso con magic link, cuando haya cobro real.
-- **Producción no aplica migraciones sola**: `20261202000000_policies.sql` necesita `npm run db:push` a mano contra
+- **Producción no aplica migraciones sola**: `20261203000000_policies.sql` necesita `npm run db:push` a mano contra
   "Arca-base". Pilot la aplica en su deploy (`deploy/pilot/db/migrate.sh`).
 - La webapp (`organizations.ts`) muestra el resultado guardado sin pasar por `presented()`: si `BINDING_ENABLED` se apagara
   después de haber cotizado con él encendido, la webapp seguiría mostrando esas `paymentOptions` (la emisión igual responde

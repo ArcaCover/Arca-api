@@ -24,7 +24,7 @@ export type AnswerEvent = {
 export type AssessmentUpdate = Partial<Pick<AssessmentRecord,
   'status' | 'planner' | 'planner_model' | 'prompt_version' | 'plan' | 'rendered' | 'answers' |
   'result' | 'attested_at' | 'updated_at' | 'completed_at' | 'answer_write_count'>>;
-/** A row of `policies` (supabase/migrations/20261202000000_policies.sql). */
+/** A row of `policies` (supabase/migrations/20261203000000_policies.sql). */
 export type PolicyRecord = {
   id: string; policy_number: string; assessment_id: string; scan_id: string; limit_amount: number; annual_premium: number;
   payment_option: 'annual' | 'monthly'; total_amount: number; installment_count: number; installment_amount: number;

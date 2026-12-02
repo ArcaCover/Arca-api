@@ -118,7 +118,7 @@ export function validateConfig(config: UnderwritingConfig): ValidationReport {
   // Added for 1.1.0: what the engine reads beyond the founder's checks.
   for (const gate of ['G1', 'G2', 'F1']) if (!config.questions[gate]?.options.length) fail('gate-options', `${gate} has no options`);
   for (const id of config.questions.F1?.options.map(o => o.id) ?? []) if (id !== 'F1-unsure' && !config.f1_people[id]) fail('f1-people', `${id} has no people count`);
-  // Added for 1.2.0: the payment plans and the policy number, with validate_capa2.py's invariant 11.
+  // Added for 1.3.0: the payment plans and the policy number, with validate_capa2.py's invariant 11.
   let payment: ValidationReport['payment'] = null;
   const pay = config.payment;
   if (!pay) warn('payment-missing', 'no payment block: quotes offer no payment plans and no policy can be issued');

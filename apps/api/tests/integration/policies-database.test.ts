@@ -17,7 +17,7 @@ const one = (optionId: string): AnswerValue => ({ kind: 'option', optionId });
 const many = (...optionIds: string[]): AnswerValue => ({ kind: 'options', optionIds });
 const answers: Record<string, AnswerValue> = {
   G1: many('G1-legal-research', 'G1-case-software'), G2: many('G2-research'), C1: many('C1-none'), C2: one('C2-yes'),
-  F1: one('F1-6-15'), C3: one('C3-never'), 'P3-1': one('P31-always'), 'P3-2': one('P32-always'), 'DG-1': one('DG1-anon'),
+  F1: one('F1-6-15'), B1: { kind: 'number', value: 5 }, C3: one('C3-never'), 'P3-1': one('P31-always'), 'P3-2': one('P32-always'), 'DG-1': one('DG1-anon'),
   'P3-3': one('P33-owner'),
 };
 
@@ -70,7 +70,7 @@ describe('the policies table and issue_policy', () => {
     expect(a.policy.firstInstallmentAmount + a.policy.installmentAmount * 11).toBe(a.policy.totalAmount);
     const row = (await db.query<{ config_version: string; bank_version: string; scan_id: string }>(
       'select config_version, bank_version, scan_id from public.policies where assessment_id=$1', [first])).rows[0]!;
-    expect(row).toEqual({ config_version: '1.2.0', bank_version: '4.0', scan_id: 'sc_pol1' });
+    expect(row).toEqual({ config_version: '1.3.0', bank_version: '4.0', scan_id: 'sc_pol1' });
     expect(await service.policy(first)).toEqual(a.policy);
   });
   it('returns the existing policy to a repeated or simultaneous request and spends no number on it', async () => {
@@ -92,12 +92,12 @@ describe('the policies table and issue_policy', () => {
   it('refuses an assessment that is not completed, and installments that do not add up', async () => {
     await expect(repository.issuePolicy({ assessment_id: 'as_missing', scan_id: 'sc_x', limit_amount: 1, annual_premium: 1,
       payment_option: 'annual', total_amount: 1, installment_count: 1, installment_amount: 1, first_installment_amount: 1,
-      effective_from: '2026-12-02', effective_to: '2027-12-02', config_version: '1.2.0', bank_version: '4.0',
+      effective_from: '2026-12-02', effective_to: '2027-12-02', config_version: '1.3.0', bank_version: '4.0',
       issued_at: new Date(NOW).toISOString(), number_state: 'FL' })).rejects.toThrow('Unable to issue policy');
     const id = await completed('sc_pol5');
     await expect(repository.issuePolicy({ assessment_id: id, scan_id: 'sc_pol5', limit_amount: 1_000_000, annual_premium: 12_000,
       payment_option: 'monthly', total_amount: 12_000, installment_count: 12, installment_amount: 1000, first_installment_amount: 999,
-      effective_from: '2026-12-02', effective_to: '2027-12-02', config_version: '1.2.0', bank_version: '4.0',
+      effective_from: '2026-12-02', effective_to: '2027-12-02', config_version: '1.3.0', bank_version: '4.0',
       issued_at: new Date(NOW).toISOString(), number_state: 'FL' })).rejects.toThrow('Unable to issue policy');
     expect(await repository.policy(id)).toBeNull();
   });

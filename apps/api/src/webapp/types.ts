@@ -66,7 +66,9 @@ export type CheckoutUiMode = 'hosted' | 'embedded';
 export type OrgProfileRecord = {
   org_id: string; contact_name: string; contact_role: 'managing_partner' | 'partner' | 'office_manager' | 'other'; contact_phone: string | null;
   legal_name: string; ein: string | null; address_line1: string; address_city: string; address_state: string; address_postal_code: string;
-  address_country: 'US'; attorney_range: '1' | '2-5' | '6-20' | '21-50' | '50+'; practice_states: string[]; created_by: string;
+  address_country: 'US'; attorney_range: '1' | '2-5' | '6-20' | '21-50' | '50+';
+  /** The exact count, since contracts 0.6.2; null for a profile written with the band alone. */
+  attorney_count: number | null; practice_states: string[]; created_by: string;
   created_at: string; updated_at: string;
 };
 /**

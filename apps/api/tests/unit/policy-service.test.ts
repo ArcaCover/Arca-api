@@ -8,7 +8,7 @@ import { InMemoryAssessmentRepository } from '../../src/assessment/repository.js
 import { AssessmentService, PolicyExists } from '../../src/assessment/service.js';
 import type { ScanRecord, ScanRepository } from '../../src/repositories/types.js';
 
-// Policy issue (config 1.2.0): validation, amounts recomputed from the frozen config and never taken from the request, and
+// Policy issue (config 1.3.0): validation, amounts recomputed from the frozen config and never taken from the request, and
 // idempotence. The database's own guards and sequence are covered in tests/integration/policies-database.test.ts.
 const NOW = Date.parse('2026-12-02T15:00:00.000Z');
 const SECRET = 'a'.repeat(48);
@@ -16,7 +16,7 @@ const one = (optionId: string): AnswerValue => ({ kind: 'option', optionId });
 const many = (...optionIds: string[]): AnswerValue => ({ kind: 'options', optionIds });
 const legalWork: Record<string, AnswerValue> = {
   G1: many('G1-legal-research', 'G1-case-software'), G2: many('G2-research'), C1: many('C1-none'), C2: one('C2-yes'),
-  F1: one('F1-6-15'), C3: one('C3-never'), 'P3-1': one('P31-always'), 'P3-2': one('P32-always'), 'DG-1': one('DG1-anon'),
+  F1: one('F1-6-15'), B1: { kind: 'number', value: 5 }, C3: one('C3-never'), 'P3-1': one('P31-always'), 'P3-2': one('P32-always'), 'DG-1': one('DG1-anon'),
   'P3-3': one('P33-owner'),
 };
 function scan(scanId = 'sc_policy'): ScanRecord {
@@ -123,8 +123,8 @@ describe('issuing a policy', () => {
     const quoted = quoteOf(result).limits.find(l => l.limit === 1_000_000)!.paymentOptions!.find(o => o.id === 'annual')!;
     // A later server with a bigger discount issues this assessment's policy at the terms it was quoted with.
     const later = new AssessmentService({ repository, now: () => NOW, engine: 'underwriting', underwriting: { binding: true, config: underwriting.UnderwritingConfig.parse({
-      ...underwriting.UNDERWRITING_CONFIG_1_2_0, config_version: '9.9.9',
-      payment: { ...underwriting.UNDERWRITING_CONFIG_1_2_0.payment!, annual_discount_pct: 0.5 } }) } });
+      ...underwriting.UNDERWRITING_CONFIG_1_3_0, config_version: '9.9.9',
+      payment: { ...underwriting.UNDERWRITING_CONFIG_1_3_0.payment!, annual_discount_pct: 0.5 } }) } });
     const { policy } = await later.issuePolicy(id, { limitAmount: 1_000_000, paymentOption: 'annual' });
     expect(policy.totalAmount).toBe(quoted.totalAmount);
   });
