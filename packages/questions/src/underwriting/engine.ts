@@ -349,8 +349,14 @@ type AskedQuestion = NonNullable<UnderwritingResult['audit']>['questionsAsked'][
 export type ScoreInput = {
   config: UnderwritingConfig; layer1: Layer1Result; answers: Answers; assessmentId: string; completedAt: string;
   bookingUrl: string; completed?: boolean;
+  /**
+   * Whether this deployment can issue policies (BINDING_ENABLED). False leaves `paymentOptions` out of every limit and changes
+   * nothing else of the quote. An operational switch of the server, not of the config: the frozen config never decides it.
+   */
+  binding?: boolean;
 };
-export function scoreUnderwriting({ config, layer1, answers: given, assessmentId, completedAt, bookingUrl, completed = true }: ScoreInput): UnderwritingResult {
+export function scoreUnderwriting({ config, layer1, answers: given, assessmentId, completedAt, bookingUrl, completed = true,
+  binding = true }: ScoreInput): UnderwritingResult {
   const facts = layer1Facts(layer1, config);
   const { selection, answers } = reconcile(config, facts, given);
   const classification = classify(config, facts, answers);
@@ -468,8 +474,8 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
     outcome = { type: 'quote', quote: { currency: 'USD', indicative: true, defaultLimit: config.pricing.default_limit,
       limits: limits.map(limit => {
         const annualPremium = priceFor(limit).annualPremium;
-        // Only a config with payment terms offers plans: a 1.1.0 quote keeps the shape it had.
-        return config.payment ? { limit, annualPremium, paymentOptions: paymentPlans(annualPremium, config.payment) } : { limit, annualPremium };
+        // Only a config with payment terms offers plans (a 1.1.0 quote keeps the shape it had), and only where binding is on.
+        return config.payment && binding ? { limit, annualPremium, paymentOptions: paymentPlans(annualPremium, config.payment) } : { limit, annualPremium };
       }),
       buildUp: priceFor(config.pricing.default_limit).buildUp,
       conditions: decision.kind === 'CONDITIONS' ? losses.slice(0, config.conditions.max).map(loss => ({
@@ -530,4 +536,11 @@ function summary(s: { facts: Layer1Facts; profile: Profile; score: number; level
 /** What the firm receives: the record without the underwriter's audit and summary. */
 export function publicResult(result: UnderwritingResult): UnderwritingResult {
   return { ...result, audit: null, underwriterSummary: null };
+}
+
+/** The result without payment plans: what a deployment with binding off shows, whatever was stored when it was completed. */
+export function withoutPaymentOptions(result: UnderwritingResult): UnderwritingResult {
+  if (result.outcome.type !== 'quote') return result;
+  const limits = result.outcome.quote.limits.map(({ paymentOptions: _plans, ...limit }) => limit);
+  return { ...result, outcome: { ...result.outcome, quote: { ...result.outcome.quote, limits } } };
 }

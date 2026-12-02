@@ -159,11 +159,20 @@ Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
 - **Assessments con 1.1.0**: 409, sin opciones de pago ni póliza. Aplicarles 1.2.0 rompería el snapshot.
 - **Sin cobro**: no hay carrier. El paso de cobro irá entre la validación y la emisión; el resto no cambia.
 
+- **`BINDING_ENABLED`** (interruptor del despliegue, no del config): apagado en producción, encendido en pilot y, por
+  defecto, en mock. Apagado, el motor deja fuera `paymentOptions`, `presented()` las quita también de resultados guardados
+  con el interruptor encendido, y `POST /policy` responde 409. Detalle en `docs/deployment/ENVIRONMENTS.md`.
+- **Mock** emite con el repositorio en memoria y un contador determinista que `/__debug/reset` reinicia; el overlay de
+  escenarios aislados comparte ese contador, así que dos pólizas del mock nunca repiten número.
+
 **Limitaciones conocidas**
 
 - La sesión de la firma dura 24 h (`service.ts`, `410 expired`): una firma que tarda dos días en decidir pierde la
   cotización. Arreglarlo bien pide reingreso con magic link, cuando haya cobro real.
 - **Producción no aplica migraciones sola**: `20261202000000_policies.sql` necesita `npm run db:push` a mano contra
   "Arca-base". Pilot la aplica en su deploy (`deploy/pilot/db/migrate.sh`).
+- La webapp (`organizations.ts`) muestra el resultado guardado sin pasar por `presented()`: si `BINDING_ENABLED` se apagara
+  después de haber cotizado con él encendido, la webapp seguiría mostrando esas `paymentOptions` (la emisión igual responde
+  409). Hoy no pasa: producción nunca lo ha tenido encendido.
 - El repo del back **no tiene `CLAUDE.md`**: opera sin una fuente de verdad equivalente a la del front, lo que explica
   desalineaciones vistas entre los dos repos. Pendiente, fuera de este cambio.

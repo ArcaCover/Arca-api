@@ -58,10 +58,16 @@ export class InMemoryAssessmentRepository implements AssessmentRepository {
   private readonly byScan = new Map<string, string>();
   readonly events: Array<AnswerEvent & { assessment_id: string }> = [];
   private readonly policies = new Map<string, PolicyRecord>();
-  // Stands in for public.policy_number_seq in mock mode and the tests only: wherever a database exists, the database numbers.
-  private policySequence = 0;
-  /** Forgets everything. The debug reset uses it; production never calls it. */
-  clear(): void { this.records.clear(); this.byScan.clear(); this.events.length = 0; this.policies.clear(); }
+  /**
+   * Stands in for public.policy_number_seq in mock mode and the tests only: wherever a database exists, the database numbers.
+   * Deterministic: it starts at 1 and the debug reset starts it again, so the same steps after a reset give the same numbers
+   * (the demo recording depends on it). A store that shares another's sequence (mock's overlay) numbers from that one.
+   */
+  constructor(private readonly policySequence: { next: number } = { next: 1 }) {}
+  /** Forgets everything, the policy sequence included. The debug reset uses it; production never calls it. */
+  clear(): void { this.records.clear(); this.byScan.clear(); this.events.length = 0; this.policies.clear(); this.policySequence.next = 1; }
+  /** The sequence, for a second store that must not number a policy the first one already numbered. */
+  get sequence() { return this.policySequence; }
   async create(record: AssessmentRecord) {
     const existing = this.byScan.get(record.scan_id);
     if (existing) return structuredClone(this.records.get(existing)!);
@@ -128,7 +134,7 @@ export class InMemoryAssessmentRepository implements AssessmentRepository {
     if (!/^[A-Z]{2}$/.test(state)) throw new Error('Invalid policy number state');
     const year = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric' }).format(new Date(issue.issued_at));
     const policy: PolicyRecord = { ...issue, id: randomUUID(), status: 'issued',
-      policy_number: `ARCA-${state}-${year}-${String(++this.policySequence).padStart(6, '0')}` };
+      policy_number: `ARCA-${state}-${year}-${String(this.policySequence.next++).padStart(6, '0')}` };
     this.policies.set(issue.assessment_id, policy);
     return { created: true, policy: structuredClone(policy) };
   }

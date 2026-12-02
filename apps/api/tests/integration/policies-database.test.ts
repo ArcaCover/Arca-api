@@ -34,7 +34,7 @@ describe('the policies table and issue_policy', () => {
     const client = createClient('http://pglite.test', 'sb_secret_fixture',
       { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pglitePostgrest(db) } });
     repository = new SupabaseAssessmentRepository(client);
-    service = new AssessmentService({ repository, now: () => NOW, engine: 'underwriting' });
+    service = new AssessmentService({ repository, now: () => NOW, engine: 'underwriting', underwriting: { binding: true } });
   });
   afterAll(async () => { await db?.close(); });
 

@@ -54,6 +54,11 @@ export type AssessmentServiceOptions = {
    */
   engine?: 'underwriting' | 'demo';
   underwriting?: { config?: underwriting.UnderwritingConfig; bookingUrl?: string;
+    /**
+     * BINDING_ENABLED: whether this deployment issues policies. Off (the default here, as in production) the quote carries no
+     * payment plans and POST /policy answers 409; GET /policy still reads a policy that exists.
+     */
+    binding?: boolean;
     /** Debug modes only: the result keeps the underwriter's audit and summary, for the State panel. */
     exposeAudit?: boolean };
 };
@@ -260,9 +265,12 @@ export class AssessmentService {
   }
   /** What the firm receives: bank 4.0's result without the underwriter's audit and summary, except in the debug modes. */
   presented(result: AssessmentResult): AssessmentResult {
-    if (!('outcome' in result) || this.options.underwriting?.exposeAudit) return result;
-    return underwriting.publicResult(result);
+    if (!('outcome' in result)) return result;
+    // A result stored while binding was on loses its plans once it is off, so no deployment ever shows what it cannot issue.
+    const shown = this.binding() ? result : underwriting.withoutPaymentOptions(result);
+    return this.options.underwriting?.exposeAudit ? shown : underwriting.publicResult(shown);
   }
+  private binding() { return this.options.underwriting?.binding ?? false; }
   async complete(id: string): Promise<AssessmentResult> {
     const record = await this.mutate(id, current => {
       if (current.status === 'COMPLETED') return null;
@@ -275,7 +283,7 @@ export class AssessmentService {
           throw new AssessmentFailure('incomplete', 'Answer every visible question before completing');
         }
         result = AssessmentResult.parse(underwriting.scoreUnderwriting({ config: state.config, layer1: current.layer1_snapshot,
-          answers: state.answers, assessmentId: current.id, completedAt,
+          answers: state.answers, assessmentId: current.id, completedAt, binding: this.binding(),
           bookingUrl: this.options.underwriting?.bookingUrl ?? DEFAULT_BOOKING_URL }));
       } else {
         const { bank_snapshot: bank, plan } = legacy(current);
@@ -311,6 +319,8 @@ export class AssessmentService {
    */
   async issuePolicy(id: string, request: IssuePolicyRequest): Promise<{ created: boolean; policy: Policy }> {
     const record = await this.get(id);
+    // The server defends itself, whatever the front shows: no policy is issued where binding is off (production, until a carrier).
+    if (!this.binding()) throw new AssessmentFailure('conflict', 'Policy issue is switched off on this server (BINDING_ENABLED=false)');
     if (record.status !== 'COMPLETED' || !record.result) throw new AssessmentFailure('incomplete', 'Complete the assessment before issuing its policy');
     if (!isUnderwriting(record) || !isUnderwritingResult(record.result) || record.result.outcome.type !== 'quote') {
       throw new AssessmentFailure('conflict', 'Only an assessment whose outcome is a quote issues a policy');

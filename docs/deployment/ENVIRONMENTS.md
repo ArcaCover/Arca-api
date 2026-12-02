@@ -11,6 +11,7 @@ Decidido el 2026-11-25 y el 2026-11-27 (DN-14 §5). Hay una rama permanente por 
 | Datos | Supabase "Arca-base" | Postgres local en el EC2 | ninguno |
 | Cuentas y cobro | Supabase Auth y Stripe en test | simulados en memoria | simulados (grabación) |
 | Escaneos | reales | reales, con tope de Apify de 5 USD | grabados |
+| Emisión de pólizas (`BINDING_ENABLED`) | **apagada** (`false`) | encendida (`true`) | grabada desde mock (encendida por defecto) |
 
 ## Pilot
 
@@ -75,6 +76,39 @@ Cuando el back cambia, se vuelve a grabar:
 
 1. En Arca-back, `npm run stack -- mock`.
 2. En Arca-front, `npm run demo:record`.
+
+## Emisión de pólizas: `BINDING_ENABLED`
+
+La emisión crea registros reales de póliza sin cobrar nada (no hay carrier). Por eso es un interruptor del despliegue, como
+`WEBAPP_ENABLED`, y no un parámetro del config de underwriting: el config se congela en cada assessment, el interruptor no.
+
+| Dónde | Valor |
+|---|---|
+| `apps/api/src/config/env.ts` | Sin definir: `true` en `mock`, `false` en el resto. Solo acepta `true` o `false`. |
+| `deploy/production.env` | `BINDING_ENABLED=false` |
+| `deploy/pilot/pilot.env` | `BINDING_ENABLED=true` |
+
+Con `false`:
+
+- La cotización sale **sin `paymentOptions`** en `limits[]`. Lo demás (primas, límites, condiciones) no cambia. Un resultado
+  guardado mientras estaba encendida tampoco las muestra.
+- `POST /assessment/:id/policy` responde `409 conflict`, aunque el front no muestre el botón.
+- `GET /assessment/:id/policy` sigue leyendo las pólizas que existan.
+
+Encenderla en producción es una decisión de negocio (carrier y cobro), no un cambio de código. Además, la migración de
+`policies` tiene que estar aplicada a mano en "Arca-base" (`npm run db:push`).
+
+### Grabar el demo con pólizas (mock)
+
+El grabador del front trabaja contra un back local en `mock` (exige `mock` y `/__debug/reset`). En mock:
+
+- `robust.arca.example` llega a una cotización con `paymentOptions` si se responde como una firma pequeña que usa IA para
+  trabajo legal con revisión (`apps/api/tests/integration/mock-binding.test.ts` lleva las respuestas).
+- Los dos endpoints de póliza funcionan en memoria con la misma validación, la misma idempotencia y el mismo formato de
+  número que con Supabase.
+- El número es determinista: el contador empieza en 1 y `/__debug/reset` lo reinicia, así que los mismos pasos dan
+  `ARCA-FL-{año}-000001`, `…000002`, etc. El año y las fechas de vigencia salen del reloj, así que una grabación
+  hecha en otro año (o, para las fechas, otro día) cambia esas partes.
 
 ## Contraseña de pilot y dev (front)
 

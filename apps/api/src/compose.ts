@@ -150,7 +150,10 @@ export async function compose(env: ReturnType<typeof loadEnv>,
     ?? (storageClient ? new SupabaseAssessmentRepository(storageClient) : new InMemoryAssessmentRepository());
   // createApp and the debug tools must share these very instances: the tools isolate a scan in the router the app writes through.
   const scans = mode === 'production' ? null : new RoutingScanRepository(durable, new InMemoryRepository());
-  const assessments = scans && new RoutingAssessmentRepository(durableAssessments, new InMemoryAssessmentRepository(), scans);
+  // In mock both stores live in memory: the overlay numbers policies from the durable store's sequence, so an isolated scan's
+  // policy never repeats another's number.
+  const overlayAssessments = new InMemoryAssessmentRepository(durableAssessments instanceof InMemoryAssessmentRepository ? durableAssessments.sequence : undefined);
+  const assessments = scans && new RoutingAssessmentRepository(durableAssessments, overlayAssessments, scans);
   const repository = scans ?? durable;
   const assessmentRepository = assessments ?? durableAssessments;
   // The private webapp (DN-10, DN-13 §3.2). Production builds none unless WEBAPP_ENABLED=true, and then the real one: by default
@@ -219,7 +222,7 @@ export async function compose(env: ReturnType<typeof loadEnv>,
     pipeline: new InProcessPipeline({ ...sources, repository, timeoutMs: env.PIPELINE_TIMEOUT_MS, spendWatch }),
     sessionSecret: env.SESSION_TOKEN_SECRET, corsOrigins: env.corsOrigins,
     pilotAccessToken: env.ARCA_DEPLOYMENT === 'aws-pilot' ? env.PILOT_ACCESS_TOKEN?.trim() : undefined,
-    renderReport: renderPdf, assessmentEngine: env.ASSESSMENT_ENGINE, underwritingBookingUrl: env.UNDERWRITING_BOOKING_URL,
+    renderReport: renderPdf, assessmentEngine: env.ASSESSMENT_ENGINE, underwritingBookingUrl: env.UNDERWRITING_BOOKING_URL, bindingEnabled: env.bindingEnabled,
     scanCacheTtlMs: env.SCAN_CACHE_TTL_MS, partialRepairCooldownMs: env.SCAN_PARTIAL_REPAIR_COOLDOWN_MS,
     clientIp: request => clientIps.get(request) ?? 'unknown' });
   // `overridden` also lists defaults mock replaced, so it says what changed, not what was set.

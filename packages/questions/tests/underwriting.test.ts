@@ -317,6 +317,14 @@ describe('payment plans (config 1.2.0)', () => {
     for (const limit of result.outcome.quote.limits) expect(limit.paymentOptions).toEqual(paymentPlans(limit.annualPremium, terms));
     expect(UnderwritingResult.safeParse(result).success).toBe(true);
   });
+  it('leaves the payment plans out where binding is off, and nothing else of the quote', () => {
+    const off = scoreUnderwriting({ config, layer1: fixtureResult(), answers: legalWork, assessmentId: 'as_test',
+      completedAt: '2026-11-27T12:00:00.000Z', bookingUrl: BOOKING, binding: false });
+    const on = score(legalWork);
+    if (off.outcome.type !== 'quote' || on.outcome.type !== 'quote') throw new Error('expected a quote');
+    expect(off.outcome.quote.limits.every(limit => !('paymentOptions' in limit))).toBe(true);
+    expect(off).toEqual(underwriting.withoutPaymentOptions(on));
+  });
   it('keeps a 1.1.0 quote without payment plans, as it was scored', () => {
     const result = scoreUnderwriting({ config: UNDERWRITING_CONFIG_1_1_0, layer1: fixtureResult(), answers: legalWork,
       assessmentId: 'as_test', completedAt: '2026-11-27T12:00:00.000Z', bookingUrl: BOOKING });

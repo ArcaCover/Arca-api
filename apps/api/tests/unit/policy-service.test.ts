@@ -25,10 +25,10 @@ function scan(scanId = 'sc_policy'): ScanRecord {
     status: 'COMPLETED', result: fixtureResult({ scanId }), created_at: new Date(NOW - 60_000).toISOString(),
     completed_at: new Date(NOW - 30_000).toISOString(), duration_ms: 1000, cached: false };
 }
-function setup(config?: underwriting.UnderwritingConfig) {
+function setup(config?: underwriting.UnderwritingConfig, binding = true) {
   const repository = new InMemoryAssessmentRepository();
   let now = NOW;
-  const service = new AssessmentService({ repository, now: () => now, engine: 'underwriting', underwriting: config ? { config } : undefined });
+  const service = new AssessmentService({ repository, now: () => now, engine: 'underwriting', underwriting: { config, binding } });
   return { repository, service, advance: (ms: number) => { now += ms; } };
 }
 async function completed(service: AssessmentService, answers = legalWork, scanId = 'sc_policy') {
@@ -122,7 +122,7 @@ describe('issuing a policy', () => {
     const { id, result } = await completed(service);
     const quoted = quoteOf(result).limits.find(l => l.limit === 1_000_000)!.paymentOptions!.find(o => o.id === 'annual')!;
     // A later server with a bigger discount issues this assessment's policy at the terms it was quoted with.
-    const later = new AssessmentService({ repository, now: () => NOW, engine: 'underwriting', underwriting: { config: underwriting.UnderwritingConfig.parse({
+    const later = new AssessmentService({ repository, now: () => NOW, engine: 'underwriting', underwriting: { binding: true, config: underwriting.UnderwritingConfig.parse({
       ...underwriting.UNDERWRITING_CONFIG_1_2_0, config_version: '9.9.9',
       payment: { ...underwriting.UNDERWRITING_CONFIG_1_2_0.payment!, annual_discount_pct: 0.5 } }) } });
     const { policy } = await later.issuePolicy(id, { limitAmount: 1_000_000, paymentOption: 'annual' });
@@ -138,6 +138,37 @@ describe('issuing a policy', () => {
     const { id } = await completed(service);
     advance(86_400_000);
     await expect(service.issuePolicy(id, { limitAmount: 1_000_000, paymentOption: 'annual' })).rejects.toMatchObject({ code: 'expired', status: 410 });
+  });
+});
+
+describe('BINDING_ENABLED', () => {
+  it('is off unless the deployment turns it on', async () => {
+    const repository = new InMemoryAssessmentRepository();
+    const service = new AssessmentService({ repository, now: () => NOW, engine: 'underwriting' });
+    const { id, result } = await completed(service);
+    expect(quoteOf(result).limits.every(l => l.paymentOptions === undefined)).toBe(true);
+    await expect(service.issuePolicy(id, { limitAmount: 1_000_000, paymentOption: 'annual' })).rejects.toMatchObject({ code: 'conflict', status: 409 });
+  });
+  it('off: quotes the same figures without payment plans and refuses to issue', async () => {
+    const { service: on } = setup();
+    const { result: withPlans } = await completed(on);
+    const { service: off } = setup(undefined, false);
+    const { id, result } = await completed(off);
+    const plain = quoteOf(withPlans);
+    expect(quoteOf(result)).toEqual({ ...plain, limits: plain.limits.map(({ paymentOptions: _plans, ...limit }) => limit) });
+    expect({ ...result, outcome: null }).toEqual({ ...withPlans, assessmentId: id, outcome: null });
+    await expect(off.issuePolicy(id, { limitAmount: 1_000_000, paymentOption: 'annual' }))
+      .rejects.toMatchObject({ code: 'conflict', status: 409, message: expect.stringContaining('BINDING_ENABLED') });
+    expect((await off.result(id)).outcome).toEqual(result.outcome);
+  });
+  it('off after a policy was issued: GET still reads it, and the stored quote no longer shows its plans', async () => {
+    const { repository, service: on } = setup();
+    const { id } = await completed(on);
+    const { policy } = await on.issuePolicy(id, { limitAmount: 1_000_000, paymentOption: 'monthly' });
+    const off = new AssessmentService({ repository, now: () => NOW, engine: 'underwriting', underwriting: { binding: false } });
+    expect(await off.policy(id)).toEqual(policy);
+    expect(quoteOf(await off.result(id)).limits.every(l => l.paymentOptions === undefined)).toBe(true);
+    await expect(off.issuePolicy(id, { limitAmount: 1_000_000, paymentOption: 'monthly' })).rejects.toMatchObject({ code: 'conflict' });
   });
 });
 
