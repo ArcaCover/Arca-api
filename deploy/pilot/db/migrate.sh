@@ -5,6 +5,9 @@ set -eu
 run() { psql -v ON_ERROR_STOP=1 --username postgres --dbname arca "$@"; }
 run -q -c 'create table if not exists public._pilot_migrations (name text primary key, applied_at timestamptz not null default now())'
 run -q -c 'revoke all on public._pilot_migrations from anon, authenticated'
+# No file at all means the directory is not mounted as it should be: fail, instead of reporting a migration that never ran.
+set -- /migrations/*.sql
+if [ ! -e "$1" ]; then echo "pilot migration: no .sql file under /migrations; is ./migrations mounted?" >&2; exit 1; fi
 for file in $(ls /migrations/*.sql | sort); do
   name=$(basename "$file")
   if [ "$(run -tAq -c "select 1 from public._pilot_migrations where name = '$name'")" = "1" ]; then continue; fi
