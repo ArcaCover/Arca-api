@@ -23,9 +23,10 @@ import { MockAppAuth, SupabaseJwtAuth, mockUserIdFor } from './webapp/auth.js';
 import { InMemoryAuthAdmin } from './webapp/auth-admin.js';
 import { MockBillingProvider, type BillingProvider } from './webapp/billing.js';
 import { InMemoryWebappRepository } from './webapp/in-memory.js';
-import { MailingWebappService } from './webapp/invitation-email.js';
+import { MailInvitationNotifier } from './webapp/invitation-email.js';
 import { MemoryMailer, ResendMailer, SesMailer } from './webapp/mailer.js';
 import { DEFAULT_PLANS, catalogIdsOf, priceColumnOf } from './webapp/plans.js';
+import { WebappService } from './webapp/service.js';
 import { REAL_WEBAPP_ADAPTERS, type RealWebappAdapters, type StorageClient } from './webapp/real-adapters.js';
 import type { ReconcileReport } from './webapp/billing-events.js';
 import type { WebappRepository } from './webapp/types.js';
@@ -43,10 +44,10 @@ function simulatedWebapp(env: ReturnType<typeof loadEnv>, scans: RoutingScanRepo
   const mailer = new MemoryMailer();
   // Enrolling and closing accounts act on a simulated Auth whose users have the simulated login's ids (DN-13 T7, T11).
   const authAdmin = new InMemoryAuthAdmin(mockUserIdFor);
-  const service = new MailingWebappService({ repository, scans, assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET,
-    appBaseUrl: env.APP_BASE_URL, authAdmin,
+  const service = new WebappService({ repository, scans, assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET,
+    appBaseUrl: env.APP_BASE_URL, authAdmin, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }),
     // A scan with an injected fault lives in memory only, so it can never belong to an organization.
-    isDurableScan: scanId => !scans.isIsolated(scanId) }, { mailer, from: env.emailFrom });
+    isDurableScan: scanId => !scans.isIsolated(scanId) });
   return { repository, billing, service, mailer, authAdmin, auth: new MockAppAuth(env.SESSION_TOKEN_SECRET) };
 }
 
@@ -75,9 +76,9 @@ async function realWebapp(env: ReturnType<typeof loadEnv>, adapters: RealWebappA
   const client = deps.client();
   const repository = adapters.repository!(client);
   await requireCatalogPrices(env, repository, billing);
-  const service = new MailingWebappService({ repository, authAdmin: adapters.authAdmin!(client), scans: deps.scans,
+  const service = new WebappService({ repository, authAdmin: adapters.authAdmin!(client), scans: deps.scans,
     assessments: deps.assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET, appBaseUrl: env.APP_BASE_URL,
-    isDurableScan: deps.isDurableScan }, { mailer, from: env.emailFrom });
+    isDurableScan: deps.isDurableScan, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }) });
   return { service, auth };
 }
 

@@ -17,11 +17,11 @@ import { OPENAI_EVIDENCE_MODEL } from '../../src/pipeline/website-evidence-provi
 import { MockAppAuth, SupabaseJwtAuth } from '../../src/webapp/auth.js';
 import { InMemoryAuthAdmin } from '../../src/webapp/auth-admin.js';
 import { MockBillingProvider } from '../../src/webapp/billing.js';
-import { MailingWebappService } from '../../src/webapp/invitation-email.js';
 import { MemoryMailer } from '../../src/webapp/mailer.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
 import { REAL_WEBAPP_ADAPTERS } from '../../src/webapp/real-adapters.js';
+import { WebappService } from '../../src/webapp/service.js';
 import type { PlanRecord } from '../../src/webapp/types.js';
 import { StripeBillingProvider } from '../../src/webapp/stripe.js';
 import { fakeStripe } from '../fixtures/stripe.js';
@@ -247,7 +247,7 @@ describe('compose: the webapp providers', () => {
     expect(tools.webapp!.repository).toBeInstanceOf(InMemoryWebappRepository);
     // Invitations go to memory, for the tests and the debug panel; the response still carries the link.
     expect(tools.webapp!.mailer).toBeInstanceOf(MemoryMailer);
-    expect(deps.webapp!.service).toBeInstanceOf(MailingWebappService);
+    expect(deps.webapp!.service).toBeInstanceOf(WebappService);
     for (const factory of [seam.repository, seam.authAdmin, seam.billing, seam.sesSendEmail, seam.resendFetch, project.fetchJwks]) expect(factory).not.toHaveBeenCalled();
     expect(composed.banner).not.toContain('webapp=real');
     expect((await debugPost(composed.app, '/__debug/auth/login', { email: 'owner@firm.com' })).status).toBe(200);
