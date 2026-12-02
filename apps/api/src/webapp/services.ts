@@ -42,6 +42,8 @@ export type WebappServices = {
   billing: BillingService;
   actionPlan: ActionPlanService;
   admin: AdminService;
+  /** What the webapp was built on: its store, the scans and assessments it claims, the billing provider. */
+  readonly deps: Readonly<WebappDeps>;
   /**
    * The same rules over the same store for the mock demo seed (DN-11 §4.6), which acts for no one: what a member's request would
    * audit is audited as the system's, with no user (§4.3). Its invitations, which it accepts itself, are sent to no one.
@@ -74,6 +76,6 @@ export function composeWebapp(deps: WebappDeps, options: { auditAsSystem?: boole
     appBaseUrl: deps.appBaseUrl, clock });
   const admin = new AdminService({ access, orgs: repo, members: repo, analyses: repo, deletions: repo, subscriptions: repo, plans: repo,
     auditLog: repo, audit, auditNames, memberships, actionPlan, billing, provider: deps.billing, clock });
-  return { access, accounts, organizations, memberships, billing, actionPlan, admin,
+  return { access, accounts, organizations, memberships, billing, actionPlan, admin, deps,
     asSystem: () => composeWebapp({ ...deps, notifier: undefined }, { auditAsSystem: true }) };
 }

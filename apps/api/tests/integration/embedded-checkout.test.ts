@@ -8,7 +8,7 @@ import { MockBillingProvider } from '../../src/webapp/billing.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
 import { webappRoutes } from '../../src/webapp/routes.js';
-import { WebappService } from '../../src/webapp/service.js';
+import { composeWebapp } from '../../src/webapp/services.js';
 import { StripeBillingProvider } from '../../src/webapp/stripe.js';
 import { WEBHOOK_SECRET, fakeStripe } from '../fixtures/stripe.js';
 import { fixtureResult } from '../fixtures/result.js';
@@ -40,10 +40,10 @@ async function scene(options: { simulated?: boolean } = {}) {
   const billing = options.simulated ? new MockBillingProvider(APP, now)
     : new StripeBillingProvider({ secretKey: 'rk_test_fixture', webhookSecret: WEBHOOK_SECRET, mode: 'test', appBaseUrl: APP },
       { fetch: stripe.fetch, now, maxNetworkRetries: 0 });
-  const service = new WebappService({ repository, scans, assessments: new InMemoryAssessmentRepository(), billing, sessionSecret: secret,
+  const service = composeWebapp({ repository, scans, assessments: new InMemoryAssessmentRepository(), billing, sessionSecret: secret,
     appBaseUrl: APP, now });
   const auth = new MockAppAuth(secret, now);
-  const app = webappRoutes({ service, auth, now });
+  const app = webappRoutes({ services: service, auth, now });
   let scanCount = 0;
 
   async function call(method: string, path: string, input: { token?: string; body?: unknown } = {}) {
@@ -60,7 +60,7 @@ async function scene(options: { simulated?: boolean } = {}) {
       domain_resolution: { status: 'RESOLVED', canonicalDomain: 'smith.law', source: 'request', reason: null }, status: 'COMPLETED',
       result: fixtureResult(scanId, email), created_at: new Date(clock).toISOString(), completed_at: new Date(clock).toISOString(),
       duration_ms: 10, cached: false });
-    const { claimId } = await service.issueClaim(await issueSessionToken(scanId, email, secret));
+    const { claimId } = await service.organizations.issueClaim(await issueSessionToken(scanId, email, secret));
     return { token: session.token, user: session.user, claimId };
   }
   async function owner(input: { profile?: unknown; email?: string } = {}) {
