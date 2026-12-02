@@ -14,8 +14,8 @@ import type { BillingApplyOutcome, BillingRepository, BillingStateRecord, Checko
   OrganizationsRepository, OrgProfileRecord, PlansRepository } from './types.js';
 
 const ALREADY_PAID = 'This organization is already paid; use billing/portal';
-/** Stripe did not answer: nothing was written (DN-13 §7.3). */
-async function orUnavailable<T>(work: Promise<T>): Promise<T> {
+/** Stripe did not answer: nothing was written (DN-13 §7.3). Shared with ARCA's plan updates. */
+export async function orUnavailable<T>(work: Promise<T>): Promise<T> {
   try { return await work; } catch (error) {
     if (error instanceof BillingUnavailable) throw fail('billing_unavailable', 'Payments are unavailable right now; try again in a minute');
     throw error;
