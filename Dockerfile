@@ -45,6 +45,8 @@ COPY --from=build /app/packages/questions/dist ./packages/questions/dist
 # The deployment payload travels with the image it deploys: the host extracts it at deploy time,
 # so a rollback also restores that commit's compose file, Caddyfile and configuration.
 COPY compose.yaml deploy/Caddyfile deploy/production.env deploy/activate.sh deploy/render-env.py deploy/compose.cloudwatch.yaml ./deploy-payload/
+# The seccomp profile both compose files name for the API, so its Chromium can sandbox (deploy/chromium-seccomp.json).
+COPY deploy/chromium-seccomp.json ./deploy-payload/
 # Pilot's compose files and the migrations its local database applies; `target` tells activate.sh which one to run.
 ARG ARCA_TARGET=production
 COPY deploy/pilot ./deploy-payload/pilot

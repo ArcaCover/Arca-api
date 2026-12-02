@@ -1,5 +1,5 @@
 import { chromium } from 'playwright';
-import { browserEnv } from '../pipeline/browser-proxy.js';
+import { browserLaunchOptions } from '../pipeline/browser-proxy.js';
 
 /** Renders one report. It gives up, and closes what it opened, once `signal` aborts. */
 export type PdfRender = (html: string, signal: AbortSignal) => Promise<Uint8Array<ArrayBuffer>>;
@@ -23,8 +23,8 @@ export class ReportRenderTimeout extends Error {
 // a report must never fetch anything, whatever text a scanned website put into it.
 export const renderPdfOnce: PdfRender = async (html, signal) => {
   signal.throwIfAborted();
-  // It inherits none of the API's keys, like the crawler's browser (pipeline/browser-proxy.ts).
-  const browser = await chromium.launch({ headless: true, timeout: 10_000, env: browserEnv() });
+  // Sandboxed, and it inherits none of the API's keys, like the crawler's browser (pipeline/browser-proxy.ts).
+  const browser = await chromium.launch(browserLaunchOptions());
   // Closing the browser ends whatever step is running (setContent, or page.pdf, which has no timeout of its own).
   const close = () => { void browser.close().catch(() => {}); };
   signal.addEventListener('abort', close, { once: true });
