@@ -24,6 +24,8 @@ services:
     mem_limit: 1200m
     security_opt:
       - no-new-privileges:true
+      # Chromium's sandbox, as in production's compose.yaml; activate.sh installs the profile next to this file.
+      - seccomp=./chromium-seccomp.json
     cap_drop:
       - ALL
     depends_on:

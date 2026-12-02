@@ -61,7 +61,7 @@ describe('Quick Scan Report content', () => {
       expect(html).not.toMatch(/not an offer of insurance/i);
       // The firm name falls back to the domain, the one thing known about a site that was not read.
       expect(html).toContain(`<h1>${domain}</h1>`);
-      expect(html.match(new RegExp(domain.replaceAll('.', '\.'), 'g'))).toHaveLength(2);
+      expect(html.match(new RegExp(domain.replaceAll('.', '\\.'), 'g'))).toHaveLength(2);
       expect(html).toContain('Firm website: unavailable');
       // The directories were never asked: they were skipped, not unavailable.
       expect(html).toContain('Florida Bar: not searched; we could not look the firm up there');

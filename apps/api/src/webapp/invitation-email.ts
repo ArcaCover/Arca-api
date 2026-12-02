@@ -5,6 +5,7 @@ type InvitableRole = InvitationView['role'];
 const ROLE_PHRASE: Record<InvitableRole, string> = { admin: 'an admin', member: 'a member', viewer: 'a viewer' };
 
 // An organization name is typed by a customer: it never reaches a header with a line break in it, nor the markup unescaped.
+// eslint-disable-next-line no-control-regex -- control characters are what it strips.
 const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
 const escapeHtml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;');

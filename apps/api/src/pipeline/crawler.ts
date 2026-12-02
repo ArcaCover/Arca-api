@@ -1,7 +1,7 @@
 import { chromium } from 'playwright';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fetchPublicResponse } from './network.js';
-import { browserEnv, publicTargets, startBrowserProxy, type ProxyTargets } from './browser-proxy.js';
+import { browserLaunchOptions, publicTargets, startBrowserProxy, type ProxyTargets } from './browser-proxy.js';
 import { GROUP_PAGE_LIMITS, canonicalUrl, pagePriority, sitemapSeeds } from './crawl-order.js';
 import { readSitemap } from './sitemap-reader.js';
 import { USER_AGENT, createRobotsCache, fetchRobotsText, robotsPolicy, type RobotsCache, type RobotsFetch,
@@ -167,8 +167,7 @@ export async function crawlWebsite(domainOrUrl: string, parent: AbortSignal,
     issues.push({ url: target, code: 'REQUEST_FAILED', status: null, scope: 'request', detail: `Refused: ${reason}`.slice(0, 200) }));
   let browser: import('playwright').Browser;
   try {
-    browser = await chromium.launch({ headless: true, timeout: 10_000, env: browserEnv(),
-      proxy: { server: proxy.server },
+    browser = await chromium.launch({ ...browserLaunchOptions(), proxy: { server: proxy.server },
       args: ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1'] });
   } catch (error) {
     await proxy.close();

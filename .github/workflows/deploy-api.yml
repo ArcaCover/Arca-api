@@ -56,6 +56,9 @@ jobs:
       - run: npm ci --prefix infra/aws
       # The crawler tests drive a real Chromium; the runner does not ship one.
       - run: npx playwright install --with-deps chromium
+      # The tests start Chromium with its sandbox, as production does; Ubuntu's AppArmor refuses the user namespaces it needs
+      # to a browser without a profile of its own.
+      - run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
       - run: npm run typecheck
       - run: npm test
 
