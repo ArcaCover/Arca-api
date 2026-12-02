@@ -337,7 +337,8 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
     if (question.category) layer2[question.category] += points;
     const entry = bankEntry(id, facts);
     asked.push({ id, optionIds: selected(answer), questionTextAsAsked: questionText(entry, textSlots),
-      answerText: answer.kind === 'text' ? answer.value : answer.kind === 'number' ? `${answer.value} ${entry.unit ?? ''}`.trim()
+      answerText: answer.kind === 'text' ? answer.value : answer.kind === 'number'
+        ? `${answer.value} ${answer.value === 1 ? (entry.unit ?? '').replace(/s$/, '') : entry.unit ?? ''}`.trim()
         : selected(answer).map(o => entry.options[o] ?? o).join('; '),
       pointsApplied: points, category: question.category ? CATEGORY_KEY[question.category] : null });
   }
