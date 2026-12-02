@@ -32,7 +32,7 @@ async function answerAll(s: AssessmentService, id: string, answers: Record<strin
 }
 const legalWork = {
   G1: many('G1-legal-research', 'G1-case-software'), G2: many('G2-research'), C1: many('C1-none'), C2: one('C2-yes'),
-  F1: one('F1-6-15'), C3: one('C3-never'), 'P3-1': one('P31-always'), 'P3-2': one('P32-always'), 'DG-1': one('DG1-anon'),
+  F1: one('F1-6-15'), B1: { kind: 'number', value: 5 }, C3: one('C3-never'), 'P3-1': one('P31-always'), 'P3-2': one('P32-always'), 'DG-1': one('DG1-anon'),
   'P3-3': one('P33-owner'), 'P1-1': one('P11-review-before'), 'P1-2': one('P12-isolated'), 'P1-4': one('P14-reviewed'),
 };
 
@@ -42,9 +42,9 @@ describe('the assessment service on bank 4.0', () => {
     const record = await s.start(scan());
     expect(record.status).toBe('READY');
     expect(s.view(record)).toMatchObject({ bankVersion: '4.0', bankStatus: 'PROVISIONAL' });
-    expect(s.view(record).questions.map(q => q.id)).toEqual(['G1', 'G2', 'C1', 'C2', 'F1']);
+    expect(s.view(record).questions.map(q => q.id)).toEqual(['G1', 'G2', 'C1', 'C2', 'F1', 'B1']);
     const view = await answerAll(s, record.id, legalWork);
-    expect(view.questions.map(q => q.id)).toEqual(['G1', 'G2', 'C1', 'C2', 'F1', 'C3', 'P3-1', 'P3-2', 'DG-1', 'P3-3']);
+    expect(view.questions.map(q => q.id)).toEqual(['G1', 'G2', 'C1', 'C2', 'F1', 'B1', 'C3', 'P3-1', 'P3-2', 'DG-1', 'P3-3']);
   });
   it('invalidates, with an event each, the answers a profile change leaves unasked', async () => {
     const { service: s, repository } = service();
