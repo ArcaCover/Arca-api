@@ -4,41 +4,24 @@ import type { ActionItemView, ActionPlanResponse,
   DeletionRequestView, EmbeddedCheckoutResponse, EnrollRequest, EnrollResponse,
   InvitationView, InviteRequest, MeResponse, MemberView, OrgView, Permission, PlanView,
   Role, UpdateActionRequest, UpdatePlanRequest } from '@arca/contracts';
-import type { AssessmentRepository } from '../assessment/repository.js';
-import type { ScanRepository } from '../repositories/types.js';
-import { AccountService } from './accounts.js';
-import { AdminService } from './admin.js';
-import { ActionPlanService } from './action-plan.js';
-import { AuditNames } from './audit-names.js';
-import { AuditTrail } from './audit-trail.js';
+import type { AccountService } from './accounts.js';
+import type { AdminService } from './admin.js';
+import type { ActionPlanService } from './action-plan.js';
 import type { AppUser } from './auth.js';
-import type { AuthAdmin } from './auth-admin.js';
-import type { BillingEvent, BillingProvider } from './billing.js';
+import type { BillingEvent } from './billing.js';
 import type { ReconcileReport, WebhookOutcome } from './billing-events.js';
-import { BillingService } from './billing-service.js';
-import { NO_INVITATION_NOTIFIER, type InvitationNotifier } from './invitation-email.js';
-import { MembershipService } from './memberships.js';
-import { OrgAccess } from './org-access.js';
-import { OrganizationService } from './organizations.js';
-import type { BillingApplyOutcome, OrganizationRecord, WebappRepository } from './types.js';
+import type { BillingService } from './billing-service.js';
+import type { MembershipService } from './memberships.js';
+import type { OrgAccess } from './org-access.js';
+import type { OrganizationService } from './organizations.js';
+import { composeWebapp, type WebappDeps } from './services.js';
+import type { BillingApplyOutcome, OrganizationRecord } from './types.js';
 
 // Where they were before the split: the routes and the tests import them from here.
 export { WebappFailure, type FailureCode } from './failure.js';
 export { ACTOR_KIND_OF_ACTION } from './audit-names.js';
 
-export type WebappServiceDeps = {
-  repository: WebappRepository; scans: ScanRepository; assessments: AssessmentRepository; billing: BillingProvider;
-  sessionSecret: string; appBaseUrl: string;
-  /**
-   * Creates and deletes Supabase Auth users (DN-13 §4.2, §4.8): the admin API in the real webapp, the in-memory one in the debug
-   * modes. Only POST /auth/enroll and DELETE /me need it; compose always passes one.
-   */
-  authAdmin?: AuthAdmin;
-  /** False for a scan that lives only in memory (an injected fault, DN-09 §5.5): it can never be claimed. */
-  isDurableScan?: (scanId: string) => boolean;
-  now?: () => number;
-  /** How each invitation reaches its invitee (DN-13 §4.6); none is told without one. */
-  notifier?: InvitationNotifier;
+export type WebappServiceDeps = WebappDeps & {
   /** Set only through asSystem(), for the mock demo seed. */
   auditAsSystem?: boolean;
 };
@@ -51,11 +34,8 @@ export type WebappServiceDeps = {
  * to its own service, built here with only what it uses, so the routes and their tests do not change during the migration.
  */
 export class WebappService {
-  private readonly now: () => number;
-  private readonly auditTrail: AuditTrail;
   private readonly access: OrgAccess;
   private readonly actionPlan: ActionPlanService;
-  private readonly auditNames: AuditNames;
   private readonly organizations: OrganizationService;
   private readonly accounts: AccountService;
   private readonly memberships: MembershipService;
@@ -63,27 +43,14 @@ export class WebappService {
   private readonly admin: AdminService;
 
   constructor(private readonly deps: WebappServiceDeps) {
-    this.now = deps.now ?? Date.now;
-    const repo = deps.repository;
-    const clock = this.now;
-    this.auditTrail = new AuditTrail({ log: repo, clock, asSystem: deps.auditAsSystem });
-    this.access = new OrgAccess({ orgs: repo, members: repo, admins: repo, ensureProfile: user => this.accounts.ensureProfile(user) });
-    this.actionPlan = new ActionPlanService({ access: this.access, actions: repo, analyses: repo, members: repo, profiles: repo,
-      audit: this.auditTrail, scans: deps.scans, assessments: deps.assessments, clock });
-    this.auditNames = new AuditNames({ profiles: repo, orgs: repo, scans: deps.scans, actionPlan: this.actionPlan });
-    this.organizations = new OrganizationService({ access: this.access, orgs: repo, analyses: repo, claimTickets: repo, deletions: repo,
-      audit: this.auditTrail, auditLog: repo, auditNames: this.auditNames, scans: deps.scans, assessments: deps.assessments,
-      sessionSecret: deps.sessionSecret, isDurableScan: deps.isDurableScan, ensureProfile: user => this.accounts.ensureProfile(user), clock });
-    this.accounts = new AccountService({ profiles: repo, orgs: repo, admins: repo, organizations: this.organizations,
-      enrollableInvitation: token => this.memberships.enrollableInvitation(token), authAdmin: deps.authAdmin, clock });
-    this.memberships = new MembershipService({ access: this.access, members: repo, invitations: repo, orgs: repo, profiles: repo,
-      organizations: this.organizations, ensureProfile: user => this.accounts.ensureProfile(user), audit: this.auditTrail,
-      notifier: deps.notifier ?? NO_INVITATION_NOTIFIER, appBaseUrl: deps.appBaseUrl, clock });
-    this.billing = new BillingService({ access: this.access, orgs: repo, store: repo, plans: repo, audit: this.auditTrail,
-      organizations: this.organizations, provider: deps.billing, appBaseUrl: deps.appBaseUrl, clock });
-    this.admin = new AdminService({ access: this.access, orgs: repo, members: repo, analyses: repo, deletions: repo, subscriptions: repo,
-      plans: repo, auditLog: repo, audit: this.auditTrail, auditNames: this.auditNames, memberships: this.memberships,
-      actionPlan: this.actionPlan, billing: this.billing, provider: deps.billing, clock });
+    const services = composeWebapp(deps, { auditAsSystem: deps.auditAsSystem });
+    this.access = services.access;
+    this.actionPlan = services.actionPlan;
+    this.organizations = services.organizations;
+    this.accounts = services.accounts;
+    this.memberships = services.memberships;
+    this.billing = services.billing;
+    this.admin = services.admin;
   }
 
   /**
