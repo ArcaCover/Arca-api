@@ -26,7 +26,7 @@ const TABLES = {
   checkout_sessions: { columns: ['id', 'org_id', 'plan_code', 'url', 'status', 'created_by', 'expires_at', 'created_at', 'ui_mode'],
     times: ['expires_at', 'created_at'] },
   org_profiles: { columns: ['org_id', 'contact_name', 'contact_role', 'contact_phone', 'legal_name', 'ein', 'address_line1', 'address_city',
-    'address_state', 'address_postal_code', 'address_country', 'attorney_range', 'practice_states', 'created_by', 'created_at', 'updated_at'],
+    'address_state', 'address_postal_code', 'address_country', 'attorney_range', 'attorney_count', 'practice_states', 'created_by', 'created_at', 'updated_at'],
     times: ['created_at', 'updated_at'] },
   deletion_requests: { columns: ['id', 'org_id', 'requested_by', 'reason', 'status', 'reviewed_by', 'reviewed_at', 'review_note', 'created_at'],
     times: ['reviewed_at', 'created_at'] },

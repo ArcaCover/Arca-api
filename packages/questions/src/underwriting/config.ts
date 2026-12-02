@@ -15,9 +15,11 @@ const Option = z.object({
   route_human: z.boolean().optional(), ko_if_also: z.literal('any_C1_claim').optional(),
 }).strict();
 const Question = z.object({
-  category: Category.nullable(), module: z.string(), type: z.enum(['single', 'checklist', 'open']).optional(),
+  category: Category.nullable(), module: z.string(), type: z.enum(['single', 'checklist', 'open', 'number']).optional(),
   when: z.string().optional(), open: z.boolean().optional(), variants: z.array(z.string()).optional(),
   options: z.array(Option),
+  /** A `number` question's bounds (the skill: "Always set min/max"). Added in 1.2.0. */
+  min: z.number().int().optional(), max: z.number().int().optional(),
 }).strict();
 const When = z.enum(['always', 'capa1_no_areas', 'capa1_bar_failed', 'profile_ge_P1', 'profile_ge_P3']);
 const ProfileKey = z.enum(['P0', 'P1', 'P2', 'P3', 'P4']);
@@ -103,6 +105,9 @@ export const UnderwritingConfig = z.object({
   for (const [id, q] of Object.entries(config.questions)) {
     if (new Set(q.options.map(o => o.id)).size !== q.options.length) issue(`Duplicate option in ${id}`);
     if (q.category !== null && q.options.some(o => typeof o.points !== 'number')) issue(`Scored question without points: ${id}`);
+    if (q.type === 'number' && (q.category !== null || q.options.length || q.min === undefined || q.max === undefined || q.min > q.max)) {
+      issue(`A number question is unscored, has no options and has min <= max: ${id}`);
+    }
   }
   for (const id of Object.keys(config.route_human_effect)) {
     if (!Object.values(config.questions).some(q => q.options.some(o => o.id === id && o.route_human))) issue(`route_human_effect names ${id}, which does not route`);
@@ -280,4 +285,21 @@ export const UNDERWRITING_CONFIG_1_1_0 = UnderwritingConfig.parse({
   decline_reassess_days: 90,
 });
 
-export const UNDERWRITING_CONFIG = UNDERWRITING_CONFIG_1_1_0;
+/**
+ * Config 1.2.0 (2026-12-02): the attorney count is asked, exact. The premium is priced per attorney, and until now the count
+ * came from the website or was assumed as a share of F1's range ("6 to 15" priced as 11 people). B1 is the skill's own
+ * question (arca-capa2-underwriting-agent, module B): a number from 1 to 500, never scored, always asked right after F1, with
+ * the count the website showed as its suggestion. B1 scores nothing, so the cap rises from 10 to 11 for it: every profile is
+ * asked exactly the scored questions of 1.1.0, with the same budget, ceiling and floor, and no knockout question is dropped
+ * (at 10, P4 lost DG-1 and every P4 firm would have been referred). Every other number of 1.1.0 is unchanged.
+ */
+export const UNDERWRITING_CONFIG_1_2_0 = UnderwritingConfig.parse({
+  ...UNDERWRITING_CONFIG_1_1_0,
+  _comment: 'Arca Capa 2 underwriting configuration. 1.2.0 = 1.1.0 plus B1, the exact attorney count the premium is priced on.',
+  config_version: '1.2.0',
+  question_cap: 11,
+  selection_priority: UNDERWRITING_CONFIG_1_1_0.selection_priority.map(entry => entry.ids.includes('F1') ? { ...entry, ids: ['F1', 'B1'] } : entry),
+  questions: { ...UNDERWRITING_CONFIG_1_1_0.questions, B1: { category: null, module: 'exposure', type: 'number', min: 1, max: 500, options: [] } },
+});
+
+export const UNDERWRITING_CONFIG = UNDERWRITING_CONFIG_1_2_0;

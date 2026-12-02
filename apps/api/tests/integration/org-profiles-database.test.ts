@@ -59,6 +59,20 @@ describe('PostgreSQL firm profiles and embedded Checkout (DN-13 §19)', () => {
     expect(await rows('select 1 from public.org_profiles where org_id=$1', [plain.id])).toEqual([]);
   });
 
+  it('keeps the exact attorney count, and a profile without one keeps its band alone (migration of 2026-12-02)', async () => {
+    const counted = records({ attorney_range: '6-20', attorney_count: 12 });
+    await create({ org: counted.org, owner: counted.ownerRow, profile: counted.profile });
+    expect(await rows('select attorney_range, attorney_count from public.org_profiles where org_id=$1', [counted.id]))
+      .toEqual([{ attorney_range: '6-20', attorney_count: 12 }]);
+    const banded = records();
+    await create({ org: banded.org, owner: banded.ownerRow, profile: banded.profile });
+    expect(await rows('select attorney_count from public.org_profiles where org_id=$1', [banded.id])).toEqual([{ attorney_count: null }]);
+    for (const count of [0, 501]) {
+      const r = records({ attorney_count: count });
+      await expect(create({ org: r.org, owner: r.ownerRow, profile: r.profile }), String(count)).rejects.toThrow('check constraint');
+    }
+  });
+
   it('writes nothing when the profile breaks a rule, or names another organization', async () => {
     const broken: Array<[string, Record<string, unknown>]> = [
       ['an EIN without its dash', { ein: '123456789' }], ['an unknown role', { contact_role: 'associate' }],

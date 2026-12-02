@@ -8,8 +8,10 @@ export type BankQuestion = {
   /** Plain text, or a function of the slots; a variant with an empty slot uses the plain version. */
   text: string | ((slots: Slots) => string | null);
   help: string | null;
-  type: 'single_select' | 'multi_select' | 'text';
+  type: 'single_select' | 'multi_select' | 'text' | 'number';
   options: Record<string, string>;
+  /** What a `number` answer counts, shown next to the input. Its bounds live in the config. */
+  unit?: string;
 };
 export type Slots = { firmName: string | null; primaryPracticeArea: string | null };
 
@@ -46,6 +48,11 @@ export const BANK: Readonly<Record<string, BankQuestion>> = Object.freeze(Object
   q('F1', 'single_select', 'Counting everyone, not just lawyers, how many people work at the firm?', {
     'F1-1': 'Just me', 'F1-2-5': '2 to 5', 'F1-6-15': '6 to 15', 'F1-16-30': '16 to 30', 'F1-31-75': '31 to 75',
     'F1-76-150': '76 to 150', 'F1-150-plus': 'More than 150', 'F1-unsure': 'Not sure' }),
+  // The skill's B1 (arca-capa2-underwriting-agent, module B), worded as the skill words it. Config 1.2.0.
+  { ...q('B1', 'number', slots => slots.firmName
+    ? `How many actively licensed attorneys does ${slots.firmName} have today?`
+    : 'How many actively licensed attorneys does your firm have today?', {}),
+    unit: 'attorneys' },
   q('F2', 'multi_select', 'Which of these are your main areas of work? Check all that apply.', {
     'F2-criminal': 'Criminal defense', 'F2-immigration': 'Immigration', 'F2-personal-injury': 'Personal injury',
     'F2-medical-malpractice': 'Medical malpractice', 'F2-family': 'Family', 'F2-litigation': 'Commercial or civil litigation',
