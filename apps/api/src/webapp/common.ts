@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type { DeletionRequestView, Layer1Result } from '@arca/contracts';
+import type { DeletionRequestView, Layer1Result, PlanView } from '@arca/contracts';
 import type { ScanRecord } from '../repositories/types.js';
-import type { DeletionRequestRecord } from './types.js';
+import type { DeletionRequestRecord, PlanRecord } from './types.js';
 
 /** Milliseconds since the epoch. Injected, so the tests move time. */
 export type Clock = () => number;
@@ -34,3 +34,7 @@ export const deletionView = (request: DeletionRequestRecord): DeletionRequestVie
 export type FinishedScan = ScanRecord & { status: 'COMPLETED' | 'PARTIAL'; result: Layer1Result };
 export const isFinished = (scan: ScanRecord): scan is FinishedScan =>
   (scan.status === 'COMPLETED' || scan.status === 'PARTIAL') && scan.result !== null;
+
+/** A plan as the pricing page and ARCA's panel show it. */
+export const planView = (plan: PlanRecord): PlanView => ({ code: plan.code, name: plan.name, amountCents: plan.amount_cents,
+  currency: plan.currency, interval: plan.interval });
