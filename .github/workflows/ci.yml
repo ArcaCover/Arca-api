@@ -1,0 +1,45 @@
+name: CI
+
+# Checks every pull request, whatever its base, and every push to dev, which has no deploy workflow of its own. The test
+# job mirrors the one in deploy-api.yml, so a pull request to main or pilot fails here before its merge would fail the
+# deploy. Its name, `test`, is the required status check on main and pilot: renaming it breaks branch protection.
+on:
+  pull_request:
+  push:
+    branches: [dev]
+
+# Read-only: this job runs npm ci and the tests, so a compromised dependency must not get a token that can write
+# (the security review of 2026-12-01).
+permissions:
+  contents: read
+
+# A new push to the same pull request or branch makes the run in progress obsolete.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            infra/aws/package-lock.json
+      - run: npm ci
+      # The infra tests (infra/aws/lib) import aws-cdk-lib from the CDK app's own dependencies.
+      - run: npm ci --prefix infra/aws
+      # Reports known vulnerabilities in the production dependencies without gating the merge on them.
+      - name: npm audit (production dependencies, informational)
+        run: npm audit --omit=dev
+        continue-on-error: true
+      # The crawler tests drive a real Chromium; the runner does not ship one.
+      - run: npx playwright install --with-deps chromium
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test

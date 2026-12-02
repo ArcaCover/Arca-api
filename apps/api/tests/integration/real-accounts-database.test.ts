@@ -23,7 +23,6 @@ const HELPERS = ['can_manage_member(text,text,text)', 'can_hold_actions(text)', 
 const T0 = '2026-11-18T12:00:00.000Z';
 const at = (minutes: number) => new Date(Date.parse(T0) + minutes * 60_000).toISOString();
 const member = (userId: string) => ({ actor_kind: 'member', actor_user_id: userId });
-const SYSTEM = { actor_kind: 'system', actor_user_id: null };
 
 describe('PostgreSQL real accounts and billing (DN-13)', () => {
   let db: PGlite;
