@@ -23,7 +23,11 @@ if [ "$(cat "$payload/target" 2>/dev/null || echo production)" = "pilot" ]; then
   install -m 0644 "$payload/pilot/rest.Caddyfile" "$pilot/rest.Caddyfile"
   install -m 0755 "$payload/pilot/db/00-roles.sh" "$pilot/db/00-roles.sh"
   install -m 0755 "$payload/pilot/db/migrate.sh" "$pilot/db/migrate.sh"
-  rm -rf "$pilot/migrations" && cp -r "$payload/pilot/migrations" "$pilot/migrations"
+  # Emptied and filled in place, never removed: the running db container bind-mounts this directory, and a directory removed
+  # and made again is a new one the container cannot see (the deploy of 2026-12-02 migrated nothing that way).
+  install -d -m 0755 "$pilot/migrations"
+  find "$pilot/migrations" -mindepth 1 -delete
+  cp -r "$payload/pilot/migrations/." "$pilot/migrations/"
   mv -f "$rendered" "$pilot/.env.pilot"
   trap - EXIT
   cd "$pilot"
