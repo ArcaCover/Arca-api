@@ -7,11 +7,12 @@ import { can, canManageMember, hasPaidAccess, type ActionItemView, type ActionPl
   type Role, type UpdateActionRequest, type UpdatePlanRequest } from '@arca/contracts';
 import type { AssessmentRepository } from '../assessment/repository.js';
 import type { ScanRepository } from '../repositories/types.js';
+import { AccountService } from './accounts.js';
 import { ActionPlanService } from './action-plan.js';
 import { AuditNames, actorKindOf } from './audit-names.js';
 import { AuditTrail } from './audit-trail.js';
 import type { AppUser } from './auth.js';
-import { AuthAdminUnavailable, type AuthAdmin } from './auth-admin.js';
+import type { AuthAdmin } from './auth-admin.js';
 import { BillingUnavailable, type BillingEvent, type BillingProvider, type CustomerDetails } from './billing.js';
 import { BillingEvents, type ReconcileReport, type WebhookOutcome } from './billing-events.js';
 import { asUuid, deletionView, iso, sameEmail, secretToken, sha256 } from './common.js';
@@ -28,9 +29,6 @@ import { MemberChangeRefused, WebappConflict, type AuditActor,
 export { WebappFailure, type FailureCode } from './failure.js';
 export { ACTOR_KIND_OF_ACTION } from './audit-names.js';
 
-// One answer for every claim or invitation POST /auth/enroll cannot use (DN-13 §4.2): unknown, expired, spent, revoked, accepted, or
-// of a deleted organization. The request names no email, so none is revealed either way.
-const ENROLL_REFUSED = 'This link is no longer valid; start again from your results or ask for a new invitation';
 const ALREADY_PAID = 'This organization is already paid; use billing/portal';
 /** Stripe did not answer: nothing was written (DN-13 §7.3). */
 async function orUnavailable<T>(work: Promise<T>): Promise<T> {
@@ -77,7 +75,7 @@ export type WebappServiceDeps = {
  * Every rule of the private webapp (DN-10, DN-11). The methods that receive the acting user check its permission and the
  * payment themselves; listAnalyses and listMembers receive only the organization, so their caller runs `authorize` first.
  *
- * A facade while the webapp is split into one service per domain: what has moved (access control, the action plan, organizations) is delegated
+ * A facade while the webapp is split into one service per domain: what has moved (access control, the action plan, organizations, accounts) is delegated
  * to its own service, built here with only what it uses, so the routes and their tests do not change during the migration.
  */
 export class WebappService {
@@ -91,6 +89,7 @@ export class WebappService {
   private readonly actionPlan: ActionPlanService;
   private readonly auditNames: AuditNames;
   private readonly organizations: OrganizationService;
+  private readonly accounts: AccountService;
 
   constructor(private readonly deps: WebappServiceDeps) {
     this.repo = deps.repository;
@@ -100,13 +99,15 @@ export class WebappService {
     const repo = deps.repository;
     const clock = this.now;
     this.auditTrail = new AuditTrail({ log: repo, clock, asSystem: deps.auditAsSystem });
-    this.access = new OrgAccess({ orgs: repo, members: repo, admins: repo, ensureProfile: user => this.ensureProfile(user) });
+    this.access = new OrgAccess({ orgs: repo, members: repo, admins: repo, ensureProfile: user => this.accounts.ensureProfile(user) });
     this.actionPlan = new ActionPlanService({ access: this.access, actions: repo, analyses: repo, members: repo, profiles: repo,
       audit: this.auditTrail, scans: deps.scans, assessments: deps.assessments, clock });
     this.auditNames = new AuditNames({ profiles: repo, orgs: repo, scans: deps.scans, actionPlan: this.actionPlan });
     this.organizations = new OrganizationService({ access: this.access, orgs: repo, analyses: repo, claimTickets: repo, deletions: repo,
       audit: this.auditTrail, auditLog: repo, auditNames: this.auditNames, scans: deps.scans, assessments: deps.assessments,
-      sessionSecret: deps.sessionSecret, isDurableScan: deps.isDurableScan, ensureProfile: user => this.ensureProfile(user), clock });
+      sessionSecret: deps.sessionSecret, isDurableScan: deps.isDurableScan, ensureProfile: user => this.accounts.ensureProfile(user), clock });
+    this.accounts = new AccountService({ profiles: repo, orgs: repo, admins: repo, organizations: this.organizations,
+      enrollableInvitation: token => this.enrollableInvitation(token), authAdmin: deps.authAdmin, clock });
   }
 
   /**
@@ -128,67 +129,26 @@ export class WebappService {
     return this.access.requirePlatformAdmin(user);
   }
 
+  /** The signed-in person: see AccountService. */
+  me(user: AppUser): Promise<MeResponse> {
+    return this.accounts.me(user);
+  }
+
+  enroll(req: EnrollRequest): Promise<EnrollResponse> {
+    return this.accounts.enroll(req);
+  }
+
+  requireLiveAccount(user: AppUser): Promise<void> {
+    return this.accounts.requireLiveAccount(user);
+  }
+
+  deleteAccount(user: AppUser): Promise<void> {
+    return this.accounts.deleteAccount(user);
+  }
+
   /** Claims, organizations, analyses, deletion requests and the activity: see OrganizationService. */
   issueClaim(scanToken: string): Promise<ClaimResponse> {
     return this.organizations.issueClaim(scanToken);
-  }
-
-  async me(user: AppUser): Promise<MeResponse> {
-    await this.ensureProfile(user);
-    const memberships = (await this.repo.listOrganizationsForUser(user.userId)).filter(({ org }) => org.deleted_at === null);
-    return { user: { id: user.userId, email: user.email }, organizations: await Promise.all(memberships.map(({ org, role }) => this.organizations.view(org, role))),
-      platformAdmin: await this.repo.isPlatformAdmin(user.userId) };
-  }
-
-  /**
-   * Closed sign-up (DN-13 §4.2): the Supabase Auth user of a claim's email, or of a pending invitation's, is created here and
-   * nowhere else. The claim gets the checks of `redeemable` without being spent, and without a user to compare emails with: the
-   * code that reaches that mailbox is what proves the person owns it. Already enrolled is the same answer. Nothing is written
-   * before the Auth admin API answers, so its failure (503) leaves nothing half made.
-   */
-  async enroll(req: EnrollRequest): Promise<EnrollResponse> {
-    const email = 'claimId' in req ? await this.organizations.enrollableClaim(req.claimId) : await this.enrollableInvitation(req.invitationToken);
-    if (!email) throw fail('gone', ENROLL_REFUSED);
-    try {
-      await this.requireAuthAdmin().createUser(email);
-    } catch (error) {
-      if (error instanceof AuthAdminUnavailable) throw fail('auth_unavailable', 'Accounts cannot be created right now; try again in a minute');
-      throw error;
-    }
-    return { email };
-  }
-
-  /**
-   * A closed account is refused on every route (DN-13 §4.4): its access token stays valid until it expires, up to an hour, and
-   * its Auth user may outlive the deletion if the admin API failed.
-   */
-  async requireLiveAccount(user: AppUser): Promise<void> {
-    if ((await this.repo.getProfile(user.userId))?.deleted_at) throw fail('unauthorized', 'This account was deleted');
-  }
-
-  /**
-   * DELETE /me (DN-13 §4.8). The store closes the account in one step, refusing a sole owner (409); then the Auth user goes,
-   * which drops its sessions and refresh tokens. That second step is tried twice; if it still fails the account is closed already
-   * (every route answers 401 to it) and the answer is 503, so the front asks again with the same token: both steps are idempotent.
-   */
-  async deleteAccount(user: AppUser): Promise<void> {
-    const admin = this.requireAuthAdmin();
-    // A user who never reached a route that writes the profile gets one now, so the tombstone exists and their token is refused
-    // from here on.
-    if (!(await this.repo.getProfile(user.userId))) await this.ensureProfile(user);
-    await orConflict(this.repo.deleteAccount(user.userId, this.timestamp()));
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await admin.deleteUser(user.userId);
-        return;
-      } catch (error) {
-        if (!(error instanceof AuthAdminUnavailable)) throw error;
-        if (attempt === 2) {
-          console.error(`[auth] account ${user.userId} was closed but its Auth user was not deleted; DELETE /me again retries`);
-          throw fail('auth_unavailable', 'Your account was closed, but signing it out everywhere failed; try again');
-        }
-      }
-    }
   }
 
   createOrganization(user: AppUser, req: CreateOrgWithProfileRequest): Promise<OrgView> {
@@ -260,7 +220,7 @@ export class WebappService {
     if (!org) throw fail('not_found', 'Invitation not found');
     if (org.deleted_at !== null) throw fail('gone', 'This organization was deleted');
     // Members are listed with the email of their profile, so the profile comes first.
-    await this.ensureProfile(user);
+    await this.accounts.ensureProfile(user);
     // One step in the store (DN-13 §5.4): the membership, unless they already belong (then they keep their role), the acceptance,
     // the other links of that email revoked, since a member removed later could use one to come back, and the audit. An accept
     // that raced another, or a revoke, finds it closed: the same 410 as above.
@@ -630,11 +590,6 @@ export class WebappService {
     return org && org.deleted_at === null ? invitation.email.toLowerCase() : null;
   }
 
-  private requireAuthAdmin(): AuthAdmin {
-    if (!this.deps.authAdmin) throw new Error('The webapp has no Auth admin');
-    return this.deps.authAdmin;
-  }
-
   /** The caller goes on with `user_id`, the id as stored. */
   private async member(orgId: string, userId: string): Promise<MembershipRecord> {
     const id = asUuid(userId);
@@ -678,14 +633,6 @@ export class WebappService {
       if (error instanceof MemberChangeRefused) throw fail('forbidden', refusal);
       throw error;
     }
-  }
-
-  /** Members are listed with the email of their profile, so every path that adds a member writes the profile first. */
-  private async ensureProfile(user: AppUser) {
-    const current = await this.repo.getProfile(user.userId);
-    // Never deleted_at: a closed account's profile refuses this write (DN-13 §4.8).
-    await this.repo.upsertProfile({ user_id: user.userId, email: user.email.toLowerCase(), full_name: current?.full_name ?? null,
-      last_org_id: current?.last_org_id ?? null, created_at: current?.created_at ?? this.timestamp() });
   }
 
   /** See AuditTrail.record. */
