@@ -1,9 +1,9 @@
-import { can, hasPaidAccess, type ActionItemView, type ActionPlanResponse,
-  type ActivityPage, type AdminAuditPage, type AdminMetricsView, type AdminOrgDetailView, type AdminOrgView, type AnalysisView,
-  type AuditActorKind, type BillingView, type ClaimResponse, type CreateActionRequest, type CreateOrgWithProfileRequest,
-  type DeletionRequestView, type EmbeddedCheckoutResponse, type EnrollRequest, type EnrollResponse,
-  type InvitationView, type InviteRequest, type MeResponse, type MemberView, type OrgView, type Permission, type PlanView,
-  type Role, type UpdateActionRequest, type UpdatePlanRequest } from '@arca/contracts';
+import type { ActionItemView, ActionPlanResponse,
+  ActivityPage, AdminAuditPage, AdminMetricsView, AdminOrgDetailView, AdminOrgView, AnalysisView,
+  AuditActorKind, BillingView, ClaimResponse, CreateActionRequest, CreateOrgWithProfileRequest,
+  DeletionRequestView, EmbeddedCheckoutResponse, EnrollRequest, EnrollResponse,
+  InvitationView, InviteRequest, MeResponse, MemberView, OrgView, Permission, PlanView,
+  Role, UpdateActionRequest, UpdatePlanRequest } from '@arca/contracts';
 import type { AssessmentRepository } from '../assessment/repository.js';
 import type { ScanRepository } from '../repositories/types.js';
 import { AccountService } from './accounts.js';
@@ -12,23 +12,22 @@ import { AuditNames, actorKindOf } from './audit-names.js';
 import { AuditTrail } from './audit-trail.js';
 import type { AppUser } from './auth.js';
 import type { AuthAdmin } from './auth-admin.js';
-import { BillingUnavailable, type BillingEvent, type BillingProvider, type CustomerDetails } from './billing.js';
-import { BillingEvents, type ReconcileReport, type WebhookOutcome } from './billing-events.js';
-import { asUuid, deletionView, iso } from './common.js';
+import { BillingUnavailable, type BillingEvent, type BillingProvider } from './billing.js';
+import type { ReconcileReport, WebhookOutcome } from './billing-events.js';
+import { BillingService } from './billing-service.js';
+import { asUuid, deletionView, iso, planView } from './common.js';
 import { fail, orConflict } from './failure.js';
 import { NO_INVITATION_NOTIFIER, type InvitationNotifier } from './invitation-email.js';
 import { MembershipService } from './memberships.js';
 import { OrgAccess } from './org-access.js';
 import { OrganizationService } from './organizations.js';
-import { catalogIdsOf, catalogModeOf, catalogPatchOf } from './plans.js';
-import type { AuditActor, BillingApplyOutcome, CheckoutSessionRecord, CheckoutUiMode, OrganizationRecord, OrgProfileRecord,
-  PlanRecord, WebappRepository } from './types.js';
+import { catalogModeOf, catalogPatchOf } from './plans.js';
+import type { AuditActor, BillingApplyOutcome, OrganizationRecord, WebappRepository } from './types.js';
 
 // Where they were before the split: the routes and the tests import them from here.
 export { WebappFailure, type FailureCode } from './failure.js';
 export { ACTOR_KIND_OF_ACTION } from './audit-names.js';
 
-const ALREADY_PAID = 'This organization is already paid; use billing/portal';
 /** Stripe did not answer: nothing was written (DN-13 §7.3). */
 async function orUnavailable<T>(work: Promise<T>): Promise<T> {
   try { return await work; } catch (error) {
@@ -36,20 +35,6 @@ async function orUnavailable<T>(work: Promise<T>): Promise<T> {
     throw error;
   }
 }
-
-/**
- * Who the organization's Stripe customer is: the firm's legal name, phone, address and EIN when it gave its profile, so Checkout asks
- * none of it again (DN-13 §19); otherwise its name, as before. The email is always the payer's, the one Checkout shows.
- */
-const customerDetails = (org: OrganizationRecord, payer: AppUser, profile: OrgProfileRecord | null): CustomerDetails => profile
-  ? { orgId: org.id, name: profile.legal_name, email: payer.email, phone: profile.contact_phone, ein: profile.ein,
-    address: { line1: profile.address_line1, city: profile.address_city, state: profile.address_state, postalCode: profile.address_postal_code } }
-  : { orgId: org.id, name: org.name, email: payer.email };
-/** A Checkout session the organization may be sent to: Stripe's page (hosted) or the client secret ARCA's page mounts (embedded). */
-type OpenCheckout = { sessionId: string; url: string | null; clientSecret: string | null };
-
-const planView = (plan: PlanRecord): PlanView => ({ code: plan.code, name: plan.name, amountCents: plan.amount_cents, currency: plan.currency,
-  interval: plan.interval });
 
 export type WebappServiceDeps = {
   repository: WebappRepository; scans: ScanRepository; assessments: AssessmentRepository; billing: BillingProvider;
@@ -72,15 +57,12 @@ export type WebappServiceDeps = {
  * Every rule of the private webapp (DN-10, DN-11). The methods that receive the acting user check its permission and the
  * payment themselves; listAnalyses and listMembers receive only the organization, so their caller runs `authorize` first.
  *
- * A facade while the webapp is split into one service per domain: what has moved (access control, the action plan, organizations, accounts, memberships) is delegated
+ * A facade while the webapp is split into one service per domain: what has moved (access control, the action plan, organizations, accounts, memberships, billing) is delegated
  * to its own service, built here with only what it uses, so the routes and their tests do not change during the migration.
  */
 export class WebappService {
   private readonly repo: WebappRepository;
-  private readonly appBaseUrl: string;
   private readonly now: () => number;
-  // Stripe's events, the return from Checkout and the reconciliation, one organization at a time (DN-13 §6.5).
-  private readonly billingEvents: BillingEvents;
   private readonly auditTrail: AuditTrail;
   private readonly access: OrgAccess;
   private readonly actionPlan: ActionPlanService;
@@ -88,12 +70,11 @@ export class WebappService {
   private readonly organizations: OrganizationService;
   private readonly accounts: AccountService;
   private readonly memberships: MembershipService;
+  private readonly billing: BillingService;
 
   constructor(private readonly deps: WebappServiceDeps) {
     this.repo = deps.repository;
-    this.appBaseUrl = deps.appBaseUrl.replace(/\/+$/, '');
     this.now = deps.now ?? Date.now;
-    this.billingEvents = new BillingEvents({ repository: deps.repository, billing: deps.billing, now: this.now });
     const repo = deps.repository;
     const clock = this.now;
     this.auditTrail = new AuditTrail({ log: repo, clock, asSystem: deps.auditAsSystem });
@@ -109,6 +90,8 @@ export class WebappService {
     this.memberships = new MembershipService({ access: this.access, members: repo, invitations: repo, orgs: repo, profiles: repo,
       organizations: this.organizations, ensureProfile: user => this.accounts.ensureProfile(user), audit: this.auditTrail,
       notifier: deps.notifier ?? NO_INVITATION_NOTIFIER, appBaseUrl: deps.appBaseUrl, clock });
+    this.billing = new BillingService({ access: this.access, orgs: repo, store: repo, plans: repo, audit: this.auditTrail,
+      organizations: this.organizations, provider: deps.billing, appBaseUrl: deps.appBaseUrl, clock });
   }
 
   /**
@@ -198,177 +181,37 @@ export class WebappService {
     return this.memberships.removeMember(actor, orgId, targetUserId);
   }
 
-  /**
-   * Paying is how an organization gets in, so checkout and portal ask for billing.manage but not for a payment. One open Checkout
-   * Session per organization (DN-13 §6.2): while Stripe holds it open for the same plan, every click, of any owner, gets its URL; for
-   * another plan it is expired first; one Stripe says was paid is applied (the return's path) instead of opening a second. The
-   * organization's billing work runs one at a time, so two clicks never open two sessions. 502 when Stripe does not answer.
-   */
-  async checkout(actor: AppUser, orgId: string, planCode: string): Promise<{ url: string }> {
-    const { url } = await this.openCheckout(actor, orgId, planCode, 'hosted');
-    if (!url) throw new Error('A hosted checkout without a URL');
-    return { url };
+  /** Paying for an organization: see BillingService. */
+  checkout(actor: AppUser, orgId: string, planCode: string): Promise<{ url: string }> {
+    return this.billing.checkout(actor, orgId, planCode);
   }
 
-  /**
-   * Checkout embedded in ARCA's page (DN-13 §19), under the same rules as the hosted one: one open session per organization, whatever
-   * its kind, so asking for the other kind expires the open one first. The client secret is never stored: an open session's is read
-   * again from Stripe.
-   */
-  async embeddedCheckout(actor: AppUser, orgId: string, planCode: string): Promise<EmbeddedCheckoutResponse> {
-    const { sessionId, clientSecret } = await this.openCheckout(actor, orgId, planCode, 'embedded');
-    if (!clientSecret) throw new Error('An embedded checkout without a client secret');
-    return { clientSecret, sessionId };
+  embeddedCheckout(actor: AppUser, orgId: string, planCode: string): Promise<EmbeddedCheckoutResponse> {
+    return this.billing.embeddedCheckout(actor, orgId, planCode);
   }
 
-  private async openCheckout(actor: AppUser, orgId: string, planCode: string, uiMode: CheckoutUiMode): Promise<OpenCheckout> {
-    const { org } = await this.authorize(actor, orgId, 'billing.manage', { payment: false });
-    return this.billingEvents.forOrg(org.id, async () => {
-      // Read again in the organization's turn: a webhook or a return may have paid it meanwhile. A second checkout would start a
-      // second subscription; changing plan or card is the portal's job.
-      const current = (await this.repo.getOrganization(org.id)) ?? org;
-      if (hasPaidAccess(current.billing_status)) throw fail('conflict', ALREADY_PAID);
-      const plan = await this.repo.getPlan(planCode);
-      if (!plan?.active) throw fail('invalid_request', 'Unknown or inactive plan');
-      // The price of the key's mode (DN-13 §21): a live key does not sell a plan that only has a test price.
-      if (this.deps.billing.needsCatalogPrice && !catalogIdsOf(plan, catalogModeOf(this.deps.billing.mode)).priceId) {
-        throw fail('conflict', 'This plan cannot be bought yet: it has no Stripe price (npm run stripe:catalog)');
-      }
-      const at = this.timestamp();
-      const open = await this.repo.getOpenCheckoutSession(org.id, at);
-      if (open) {
-        const reused = await this.reuseCheckout(org.id, open, plan.code, uiMode);
-        if (reused) return reused;
-      }
-      const { customerId, prefilled } = await this.billingCustomer(current, actor);
-      // What came before this session keeps its idempotency key apart from a session closed in the same minute (DN-13 §6.2).
-      const after = open?.id ?? (await this.repo.getSubscription(org.id))?.subscription_id ?? null;
-      const created: OpenCheckout & { expiresAt: string } = uiMode === 'embedded'
-        ? { url: null, ...await orUnavailable(this.deps.billing.createEmbeddedCheckout({ orgId: org.id, customerId, plan, after, prefilled,
-          returnUrl: `${this.appBaseUrl}/app/billing/return?session_id={CHECKOUT_SESSION_ID}` })) }
-        : { clientSecret: null, ...await orUnavailable(this.deps.billing.createCheckout({ orgId: org.id, customerId, plan, after, prefilled,
-          successUrl: `${this.appBaseUrl}/app/billing/return?session_id={CHECKOUT_SESSION_ID}`, cancelUrl: `${this.appBaseUrl}/app/billing` })) };
-      const stored = await this.repo.addCheckoutSession({ id: created.sessionId, org_id: org.id, plan_code: plan.code, url: created.url,
-        status: 'open', created_by: actor.userId, expires_at: created.expiresAt, created_at: at, ui_mode: uiMode }, at);
-      if (stored.id !== created.sessionId) {
-        // Another process stored its session first: that one is the organization's, and this one must not be paid.
-        await this.deps.billing.expireCheckout(created.sessionId).catch(() => undefined);
-        const clientSecret = stored.ui_mode === 'embedded' ? (await orUnavailable(this.deps.billing.checkoutState(stored.id)))?.clientSecret ?? null : null;
-        // Of the other kind, the caller cannot use it: one more click, after it, decides (reuseCheckout).
-        if (stored.ui_mode !== uiMode || (uiMode === 'hosted' ? !stored.url : !clientSecret)) {
-          throw fail('conflict', 'Another checkout of this organization was just opened; try again');
-        }
-        return { sessionId: stored.id, url: stored.url, clientSecret };
-      }
-      await this.audit(actor.userId, org.id, 'billing.checkout_started', created.sessionId, { planCode: plan.code }, 'member');
-      return { sessionId: created.sessionId, url: created.url, clientSecret: created.clientSecret };
-    });
+  portal(actor: AppUser, orgId: string): Promise<{ url: string }> {
+    return this.billing.portal(actor, orgId);
   }
 
-  /**
-   * The open session again while Stripe still holds it open for this plan and this kind of Checkout (an embedded one with the client
-   * secret Stripe gives back). Otherwise it is closed here as Stripe says and null comes back, so a new one opens; or, when it was
-   * paid, its subscription is applied and an organization that now pays gets the 409.
-   */
-  private async reuseCheckout(orgId: string, open: CheckoutSessionRecord, planCode: string, uiMode: CheckoutUiMode): Promise<OpenCheckout | null> {
-    let checkout = await orUnavailable(this.deps.billing.checkoutState(open.id));
-    if (checkout?.status === 'open') {
-      const same = open.plan_code === planCode && open.ui_mode === uiMode;
-      if (same && uiMode === 'hosted' && open.url) return { sessionId: open.id, url: open.url, clientSecret: null };
-      if (same && uiMode === 'embedded' && checkout.clientSecret) return { sessionId: open.id, url: null, clientSecret: checkout.clientSecret };
-      // Another plan or another kind: the open one is closed first, so the organization never holds two that could both be paid.
-      if (await orUnavailable(this.deps.billing.expireCheckout(open.id)) === 'expired') {
-        await this.repo.closeCheckoutSession(open.id, 'expired');
-        return null;
-      }
-      checkout = await orUnavailable(this.deps.billing.checkoutState(open.id));
-    }
-    if (!checkout || checkout.status !== 'complete') {
-      await this.repo.closeCheckoutSession(open.id, 'expired');
-      return null;
-    }
-    const subscription = await orUnavailable(this.billingEvents.applyCheckout(orgId, checkout));
-    const now = await this.repo.getOrganization(orgId);
-    if (now && hasPaidAccess(now.billing_status)) throw fail('conflict', ALREADY_PAID);
-    // Paid but still being confirmed (3-D Secure): a second checkout now could become a second subscription.
-    if (subscription?.status === 'incomplete') throw fail('conflict', 'A payment of this organization is still being confirmed; try again in a few minutes');
-    return null;
+  syncCheckout(actor: AppUser, orgId: string, sessionId: string): Promise<OrgView> {
+    return this.billing.syncCheckout(actor, orgId, sessionId);
   }
 
-  /**
-   * The organization's Stripe customer: the one stored, brought up to the firm profile when there is one (DN-13 §19), or a new one
-   * made from it; without a profile, a new one named after the organization, with the payer's email, as before.
-   */
-  private async billingCustomer(org: OrganizationRecord, payer: AppUser): Promise<{ customerId: string; prefilled: boolean }> {
-    const profile = await this.repo.getOrgProfile(org.id);
-    const details = customerDetails(org, payer, profile);
-    // With the profile the customer holds the billing address, so Checkout need not ask for it.
-    const prefilled = profile !== null;
-    const stored = await this.repo.getBillingCustomer(org.id);
-    if (stored) {
-      if (profile) await orUnavailable(this.deps.billing.updateCustomer(stored.customer_id, details));
-      return { customerId: stored.customer_id, prefilled };
-    }
-    const { customerId } = await orUnavailable(this.deps.billing.ensureCustomer(details));
-    return { customerId: (await this.repo.addBillingCustomer({ org_id: org.id, customer_id: customerId, livemode: this.deps.billing.mode === 'live',
-      created_at: this.timestamp() })).customer_id, prefilled };
+  billingView(user: AppUser, orgId: string): Promise<BillingView> {
+    return this.billing.billingView(user, orgId);
   }
 
-  /** 409 until the organization is a Stripe customer, which its first checkout makes it (DN-13 §6.4). */
-  async portal(actor: AppUser, orgId: string): Promise<{ url: string }> {
-    const { org } = await this.authorize(actor, orgId, 'billing.manage', { payment: false });
-    const customer = await this.repo.getBillingCustomer(org.id);
-    if (!customer) throw fail('conflict', 'This organization has no billing customer yet: start with a checkout');
-    const { url } = await orUnavailable(this.deps.billing.createPortal({ customerId: customer.customer_id, returnUrl: `${this.appBaseUrl}/app/billing` }));
-    return { url };
-  }
+  get acceptsBillingWebhooks(): boolean { return this.billing.acceptsWebhooks; }
 
-  /**
-   * The return from Checkout (DN-13 §6.3): the session is read at Stripe and, when it belongs to this organization, its subscription
-   * is applied by the webhook's path, before the webhook arrives. Answers the organization as it is now. A session of another
-   * organization, or one Stripe does not know, is not found.
-   */
-  async syncCheckout(actor: AppUser, orgId: string, sessionId: string): Promise<OrgView> {
-    const { org, role } = await this.authorize(actor, orgId, 'billing.manage', { payment: false });
-    const checkout = await orUnavailable(this.deps.billing.checkoutState(sessionId));
-    if (!checkout || checkout.orgId?.toLowerCase() !== org.id) throw fail('not_found', 'Checkout session not found');
-    await orUnavailable(this.billingEvents.syncCheckout(org.id, checkout));
-    return this.organizations.view((await this.repo.getOrganization(org.id)) ?? org, role);
-  }
-
-  /** What every member sees of the subscription (DN-13 §7.2, DN-11 D10), with no payment needed. */
-  async billingView(user: AppUser, orgId: string): Promise<BillingView> {
-    const { org, role } = await this.authorize(user, orgId, null, { payment: false });
-    const subscription = await this.repo.getSubscription(org.id);
-    const plan = subscription && await this.repo.getPlan(subscription.plan_code);
-    return { billingStatus: org.billing_status, plan: plan ? planView(plan) : null,
-      currentPeriodEnd: subscription?.current_period_end ? iso(subscription.current_period_end) : null,
-      cancelAtPeriodEnd: subscription?.cancel_at_period_end ?? false, manageable: can(role, 'billing.manage') };
-  }
-
-  /** Whether POST /billing/webhook is served: only a provider that signs its webhooks (Stripe), never the simulated one. */
-  get acceptsBillingWebhooks(): boolean { return this.deps.billing.webhooks; }
-  /** POST /billing/webhook (DN-13 §6.5): throws WebhookRejected for a 400; any other error is a 500 so Stripe retries. */
   billingWebhook(raw: string | Uint8Array, signature: string | undefined): Promise<WebhookOutcome> {
-    return this.billingEvents.webhook(raw, signature);
+    return this.billing.webhook(raw, signature);
   }
-  /** The daily reconciliation (DN-13 §9.5). The process that runs it schedules it. */
-  reconcileBilling(options: { windowMs?: number } = {}): Promise<ReconcileReport> { return this.billingEvents.reconcile(options); }
 
-  /**
-   * Moves the subscription and billing_status, never the deletion state (DN-10 §4.4). Each event id counts once. An event names
-   * its organization by the id its checkout carried; one that is not a UUID names none.
-   */
-  async applyBillingEvent(event: BillingEvent): Promise<BillingApplyOutcome | 'unknown_org'> {
-    const orgId = asUuid(event.orgId);
-    const org = orgId && await this.repo.getOrganization(orgId);
-    if (!org) return 'unknown_org';
-    // The simulated checkout that was paid closes, so the next checkout opens a new one.
-    if (event.checkoutSessionId) await this.repo.closeCheckoutSession(event.checkoutSessionId, 'complete');
-    // Recorded and applied in one step (DN-13 §6.5): a crash in between can no longer leave an event seen but never applied. An
-    // event that names no plan, for an organization that never subscribed, only moves billing_status.
-    return this.repo.applyBillingState({ id: event.id, type: event.type }, org.id, { status: event.status, plan_code: event.planCode,
-      customer_id: event.customerId, subscription_id: event.subscriptionId, current_period_end: event.currentPeriodEnd }, this.timestamp());
+  reconcileBilling(options: { windowMs?: number } = {}): Promise<ReconcileReport> { return this.billing.reconcile(options); }
+
+  applyBillingEvent(event: BillingEvent): Promise<BillingApplyOutcome | 'unknown_org'> {
+    return this.billing.applySimulatedEvent(event);
   }
 
   requestDeletion(actor: AppUser, orgId: string, reason: string): Promise<DeletionRequestView> {
@@ -396,8 +239,8 @@ export class WebappService {
     return this.organizations.activity(user, orgId, page);
   }
 
-  async listPlans(): Promise<PlanView[]> {
-    return (await this.repo.listPlans()).filter(plan => plan.active).map(planView);
+  listPlans(): Promise<PlanView[]> {
+    return this.billing.listPlans();
   }
 
   // The platform admin (DN-10 §4.6, DN-11 §4.5). The reads take no user: their caller runs requirePlatformAdmin first.
@@ -471,24 +314,8 @@ export class WebappService {
     const at = this.timestamp();
     // The review, the deletion mark and the audit are one step; the second of two reviews that race is the same 409 (DN-13 §5.4).
     await orConflict(this.repo.reviewDeletionRequest(request.id, status, admin.userId, note ?? null, at, this.actor(admin.userId, 'platform')));
-    if (status === 'approved') await this.cancelSubscription(request.org_id);
+    if (status === 'approved') await this.billing.cancelSubscription(request.org_id);
     return deletionView({ ...request, status, reviewed_by: admin.userId, reviewed_at: at, review_note: note ?? null });
-  }
-
-  /**
-   * An approved deletion stops the charges (DN-13 §6.9): the live subscription is canceled at once at the provider; the webhook that
-   * follows moves billing_status. The review is already written, so a provider failure does not undo it: it is logged for a person to
-   * cancel from the dashboard.
-   */
-  private async cancelSubscription(orgId: string) {
-    const subscription = await this.repo.getSubscription(orgId);
-    if (!subscription?.subscription_id || subscription.status === 'canceled') return;
-    try {
-      await this.deps.billing.cancel({ orgId, subscriptionId: subscription.subscription_id });
-    } catch (error) {
-      console.error(`[billing] failed to cancel subscription ${subscription.subscription_id} of deleted organization ${orgId} `
-        + `(${error instanceof Error ? error.name : 'unknown error'}); cancel it in the Stripe dashboard`);
-    }
   }
 
   /** Inactive plans included; the caller runs requirePlatformAdmin first. */
