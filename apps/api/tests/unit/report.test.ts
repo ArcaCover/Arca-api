@@ -4,7 +4,8 @@ import { createApp } from '../../src/http/app.js';
 import { InMemoryRepository } from '../../src/repositories/in-memory.js';
 import { issueSessionToken } from '../../src/auth/session-token.js';
 import { PublicDomainResolver } from '../../src/pipeline/domain-resolution.js';
-import { FLORIDA_ONLY_NOTE, WEBSITE_UNREAD_NOTE, hasInsufficientEvidence, renderQuickScanHtml, reportFilename, scoreWithheld }
+import { hasInsufficientEvidence } from '@arca/contracts';
+import { FLORIDA_ONLY_NOTE, WEBSITE_UNREAD_NOTE, renderQuickScanHtml, reportFilename, scoreWithheld }
   from '../../src/report/quick-scan.js';
 import { Layer1Result } from '@arca/contracts';
 import { evaluateLayer1Evidence } from '@arca/scoring';
