@@ -194,4 +194,6 @@ Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
   `completed_at` con los días que lleva su propio resultado. Se comprueba antes del caché de scans, que es otra ventana:
   un resultado en caché nunca deja empezar a un dominio retenido. La base lo calcula con la RPC `declined_until`
   (migración `20261203000001_reassessment_window.sql`, que **también necesita `npm run db:push` a mano en producción**).
-  El bloqueo es por dominio, cualquiera que sea el email. Los escenarios de debug inyectados no lo consultan.
+  El bloqueo es por dominio, cualquiera que sea el email. Los escenarios de debug inyectados no lo consultan. Si la ventana
+  no se puede leer (migración sin aplicar, base caída), el scan sigue y queda una línea `[reassessment]` en el log: una
+  ventana sin hacer cumplir es menos daño que un embudo que rechaza a todas las firmas.

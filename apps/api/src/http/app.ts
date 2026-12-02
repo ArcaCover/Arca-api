@@ -124,7 +124,12 @@ export function createApp(deps: AppDeps) {
     const timestamp = now();
     // A declined assessment holds its domain for the days its result promised, before any cache is read: the scan cache is a
     // separate window (how long a result is reused), and a cached result must not let a held domain start again.
-    const heldUntil = scenario ? null : await assessmentRepository.declinedUntil(canonicalDomain);
+    // If the window cannot be read (the migration not applied yet, the database briefly away), the scan goes ahead: one
+    // unenforced window is a smaller harm than a funnel that refuses every firm. The log line says it happened.
+    const heldUntil = scenario ? null : await assessmentRepository.declinedUntil(canonicalDomain).catch((error: unknown) => {
+      console.error('[reassessment] window unavailable, scan allowed', canonicalDomain, error instanceof Error ? error.message : 'Unknown error');
+      return null;
+    });
     if (heldUntil && Date.parse(heldUntil) > timestamp) {
       const availableFrom = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit',
         day: '2-digit' }).format(new Date(heldUntil));

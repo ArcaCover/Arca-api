@@ -114,6 +114,18 @@ describe('the reassessment window', () => {
     // The domain's scan is inside the cache window, so without the hold POST /scan would answer 200 from the cache.
     expect((await scan(app)).status).toBe(409);
   });
+  it('lets the scan go ahead when the window cannot be read, and logs it', async () => {
+    const repository = new InMemoryRepository();
+    const assessments = new InMemoryAssessmentRepository();
+    assessments.declinedUntil = async () => { throw new Error('function public.declined_until does not exist'); };
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { app } = createApp({ domainResolver: new PublicDomainResolver(async () => {}), repository, assessmentRepository: assessments,
+      pipeline: { run: vi.fn(() => new Promise(() => {})) }, sessionSecret: SECRET, corsOrigins: [], clientIp: () => '127.0.0.1',
+      now: () => START, assessmentEngine: 'underwriting' });
+    expect((await scan(app)).status).toBe(202);
+    expect(log).toHaveBeenCalledWith('[reassessment] window unavailable, scan allowed', DOMAIN, 'function public.declined_until does not exist');
+    log.mockRestore();
+  });
   it('does not hold a domain whose assessment was quoted', async () => {
     const { app, repository } = setup();
     await complete(app, 'sc_free', await storedScan(repository, 'sc_free', START, false), quoteAnswers);
