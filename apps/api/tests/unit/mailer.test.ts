@@ -6,10 +6,11 @@ import { InMemoryRepository } from '../../src/repositories/in-memory.js';
 import type { AppUser } from '../../src/webapp/auth.js';
 import { MockBillingProvider } from '../../src/webapp/billing.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
-import { MailingWebappService, invitationEmail } from '../../src/webapp/invitation-email.js';
+import { MailInvitationNotifier, invitationEmail } from '../../src/webapp/invitation-email.js';
 import { MemoryMailer, RESEND_EMAILS_URL, ResendMailer, SesMailer, type EmailMessage, type Mailer } from '../../src/webapp/mailer.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
-import { WebappFailure } from '../../src/webapp/service.js';
+import { WebappFailure } from '../../src/webapp/failure.js';
+import { composeWebapp } from '../../src/webapp/services.js';
 
 const FROM = 'ARCA <no-reply@arcacover.com>';
 const APP = 'https://arcacover.com';
@@ -177,12 +178,13 @@ describe('the invitation email (DN-13 §4.6)', () => {
   });
 });
 
-describe('MailingWebappService', () => {
+describe('invitations sent through the MailInvitationNotifier', () => {
   const owner: AppUser = { userId: randomUUID(), email: 'owner@firm.com' };
   async function paidOrganization(mailer: Mailer) {
     const repository = new InMemoryWebappRepository(DEFAULT_PLANS);
-    const service = new MailingWebappService({ repository, scans: new InMemoryRepository(), assessments: new InMemoryAssessmentRepository(),
-      billing: new MockBillingProvider(APP), sessionSecret: 's'.repeat(40), appBaseUrl: `${APP}/`, now: () => T0 }, { mailer, from: FROM });
+    const service = composeWebapp({ repository, scans: new InMemoryRepository(), assessments: new InMemoryAssessmentRepository(),
+      billing: new MockBillingProvider(APP), sessionSecret: 's'.repeat(40), appBaseUrl: `${APP}/`, now: () => T0,
+      notifier: new MailInvitationNotifier({ mailer, from: FROM }) });
     const orgId = randomUUID(), at = new Date(T0).toISOString();
     await repository.createOrganization({ id: orgId, name: 'Robust Law LLP', domain: 'robust.example', billing_status: 'active',
       deleted_at: null, created_by: owner.userId, created_at: at }, { org_id: orgId, user_id: owner.userId, role: 'owner', invited_by: null,
@@ -193,7 +195,7 @@ describe('MailingWebappService', () => {
   it('sends the invitation once it is written, and answers exactly as before', async () => {
     const mailer = new MemoryMailer();
     const { repository, service, orgId } = await paidOrganization(mailer);
-    const view = await service.invite(owner, orgId, { email: 'New@Firm.com', role: 'member' });
+    const view = await service.memberships.invite(owner, orgId, { email: 'New@Firm.com', role: 'member' });
     // The wire format the front parses does not change: inviteUrl stays, nothing is added (contracts 0.5.0 is phase 4).
     expect(InvitationView.parse(view)).toEqual(view);
     expect(Object.keys(view).sort()).toEqual(['email', 'expiresAt', 'id', 'inviteUrl', 'role']);
@@ -209,7 +211,7 @@ describe('MailingWebappService', () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ statusCode: 403, name: 'validation_error',
       message: 'The arcacover.com domain is not verified. new@firm.com' }), { status: 403 }));
     const { repository, service, orgId } = await paidOrganization(new ResendMailer('re_fixture_123', { fetch }));
-    const view = await service.invite(owner, orgId, { email: 'new@firm.com', role: 'member' });
+    const view = await service.memberships.invite(owner, orgId, { email: 'new@firm.com', role: 'member' });
     expect(view.inviteUrl).toBeDefined();
     expect((await repository.listInvitations(orgId)).map(invitation => invitation.id)).toEqual([view.id]);
     const sent = JSON.parse((fetch.mock.calls[0]![1] as RequestInit).body as string) as { text: string };
@@ -224,7 +226,7 @@ describe('MailingWebappService', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const mailer: Mailer = { send: vi.fn(async () => { throw new Error('MessageRejected: new@firm.com'); }) };
     const { repository, service, orgId } = await paidOrganization(mailer);
-    const view = await service.invite(owner, orgId, { email: 'new@firm.com', role: 'viewer' });
+    const view = await service.memberships.invite(owner, orgId, { email: 'new@firm.com', role: 'viewer' });
     expect(view.inviteUrl).toBeDefined();
     expect(mailer.send).toHaveBeenCalledTimes(1);
     expect((await repository.listInvitations(orgId)).map(invitation => invitation.id)).toEqual([view.id]);
@@ -235,11 +237,20 @@ describe('MailingWebappService', () => {
     for (const secret of ['new@firm.com', 'owner@firm.com', view.inviteUrl!]) expect(logged).not.toContain(secret);
   });
 
+  it('sends nothing for the mock seed, which acts as the system and accepts its own invitations', async () => {
+    const mailer = new MemoryMailer();
+    const { repository, service, orgId } = await paidOrganization(mailer);
+    const view = await service.asSystem().memberships.invite(owner, orgId, { email: 'new@firm.com', role: 'member' });
+    expect(view.inviteUrl).toBeDefined();
+    expect((await repository.listInvitations(orgId)).map(invitation => invitation.id)).toEqual([view.id]);
+    expect(mailer.sent).toEqual([]);
+  });
+
   it('sends nothing when the invitation is refused', async () => {
     const mailer = new MemoryMailer();
     const { service, orgId } = await paidOrganization(mailer);
     const outsider: AppUser = { userId: randomUUID(), email: 'outsider@else.com' };
-    await expect(service.invite(outsider, orgId, { email: 'new@firm.com', role: 'member' })).rejects.toBeInstanceOf(WebappFailure);
+    await expect(service.memberships.invite(outsider, orgId, { email: 'new@firm.com', role: 'member' })).rejects.toBeInstanceOf(WebappFailure);
     expect(mailer.sent).toEqual([]);
   });
 });

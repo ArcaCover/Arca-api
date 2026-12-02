@@ -3,7 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
-import { ACTOR_KIND_OF_ACTION } from '../../src/webapp/service.js';
+import { ACTOR_KIND_OF_ACTION } from '../../src/webapp/audit-names.js';
 
 const TABLES = ['profiles', 'organizations', 'memberships', 'invitations', 'org_analyses', 'claim_tickets', 'plans',
   'subscriptions', 'stripe_events', 'deletion_requests', 'platform_admins', 'audit_log', 'org_actions'] as const;

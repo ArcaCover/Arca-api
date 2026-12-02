@@ -11,7 +11,7 @@ import { MockBillingProvider } from '../../src/webapp/billing.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
 import { webappRoutes } from '../../src/webapp/routes.js';
-import { WebappService } from '../../src/webapp/service.js';
+import { composeWebapp } from '../../src/webapp/services.js';
 import { fixtureResult } from '../fixtures/result.js';
 
 // DN-13 T7 and T11: POST /auth/enroll (closed sign-up, §4.2) and DELETE /me (§4.8), through the routes, over the in-memory store and
@@ -43,9 +43,9 @@ function harness() {
   const repository = new InMemoryWebappRepository(DEFAULT_PLANS);
   const authAdmin = new FlakyAuthAdmin();
   const auth = new MockAppAuth(secret, now);
-  const service = new WebappService({ repository, scans, assessments: new InMemoryAssessmentRepository(), billing: new MockBillingProvider(APP),
+  const service = composeWebapp({ repository, scans, assessments: new InMemoryAssessmentRepository(), billing: new MockBillingProvider(APP),
     sessionSecret: secret, appBaseUrl: APP, authAdmin, now });
-  const app = webappRoutes({ service, auth, clientIp: () => ip, now });
+  const app = webappRoutes({ services: service, auth, clientIp: () => ip, now });
 
   async function call(method: string, path: string, options: { token?: string; body?: unknown; raw?: string } = {}): Promise<Reply> {
     const body = options.raw ?? (options.body === undefined ? undefined : JSON.stringify(options.body));

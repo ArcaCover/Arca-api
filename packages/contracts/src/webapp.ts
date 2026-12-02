@@ -240,9 +240,16 @@ export const BillingSyncRequest = z.object({ sessionId: z.string().regex(/^cs_(t
 // again on Stripe's page. The profile travels with POST /orgs and the back keeps it beside the organization (org_profiles).
 export const ORG_CONTACT_ROLES = ['managing_partner', 'partner', 'office_manager', 'other'] as const;
 export type OrgContactRole = (typeof ORG_CONTACT_ROLES)[number];
-// Attorneys at the firm, in the bands the form offers.
+// Attorneys at the firm, in the bands the form offered until 0.6.2. Still stored beside the exact count, derived from it.
 export const ATTORNEY_RANGES = ['1', '2-5', '6-20', '21-50', '50+'] as const;
 export type AttorneyRange = (typeof ATTORNEY_RANGES)[number];
+/** The exact attorney count (0.6.2): the bounds of the assessment's B1, so the form and the premium count the same way. */
+export const ATTORNEY_COUNT_MIN = 1;
+export const ATTORNEY_COUNT_MAX = 500;
+/** The band an exact count falls in. */
+export function attorneyRangeOf(count: number): AttorneyRange {
+  return count <= 1 ? '1' : count <= 5 ? '2-5' : count <= 20 ? '6-20' : count <= 50 ? '21-50' : '50+';
+}
 // The 50 states and the District of Columbia, as USPS writes them: the billing address and where the firm practices.
 export const US_STATES = [
   'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'DC', 'FL', 'GA', 'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD', 'MA', 'MI',
@@ -271,10 +278,13 @@ export const OrgProfileInput = z.object({
     line1: z.string().trim().min(1).max(200), city: z.string().trim().min(1).max(100), state: usState,
     postalCode: z.string().trim().regex(/^\d{5}(-\d{4})?$/),
   }).strict(),
-  attorneyRange: z.enum(ATTORNEY_RANGES),
+  // The exact count since 0.6.2. The band alone is what a form of 0.6.1 sends, and stays accepted; one of the two is required.
+  attorneyCount: z.number().int().min(ATTORNEY_COUNT_MIN).max(ATTORNEY_COUNT_MAX).optional(),
+  attorneyRange: z.enum(ATTORNEY_RANGES).optional(),
   practiceStates: z.array(usState).min(1).max(US_STATES.length)
     .refine(states => new Set(states).size === states.length, 'A state appears twice'),
-}).strict();
+}).strict().refine(profile => profile.attorneyCount !== undefined || profile.attorneyRange !== undefined,
+  { message: 'How many attorneys work at the firm is required', path: ['attorneyCount'] });
 // POST /orgs with the profile: the request 0.4.0 knows, plus an optional profile, so a caller without one keeps working.
 export const CreateOrgWithProfileRequest = CreateOrgRequest.extend({ profile: OrgProfileInput.optional() }).strict();
 // POST /orgs/:id/billing/checkout (DN-13 §19): the hosted page (UrlResponse, the default) or Checkout embedded in ARCA's page
