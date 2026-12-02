@@ -27,7 +27,7 @@ try {
   docker(['build', '--build-arg', 'VCS_REF=smoke', '--build-arg', `BUILD_DATE=${new Date().toISOString()}`, '-t', image, '.']);
   docker(['run', '--detach', '--name', container, '--publish', '127.0.0.1::8080', '--read-only',
     '--tmpfs', '/tmp:rw,noexec,nosuid,size=256m', '--shm-size', '512m', '--cap-drop', 'ALL',
-    '--security-opt', 'no-new-privileges:true',
+    '--security-opt', 'no-new-privileges:true', '--security-opt', 'seccomp=deploy/chromium-seccomp.json',
     '--env', 'NODE_ENV=production', '--env', 'PORT=8080', '--env', 'SOURCE_MODE=mock',
     '--env', 'STORAGE_BACKEND=memory', '--env', 'WEBSITE_EVIDENCE_PROVIDER=rules',
     '--env', 'SESSION_TOKEN_SECRET=container-smoke-secret-at-least-32-characters',
@@ -42,8 +42,8 @@ try {
     headers: { 'Content-Type': 'application/json' }, body: '{}' });
   if (invalid.status !== 400) throw new Error(`Expected invalid scan to return 400, got ${invalid.status}`);
   docker(['exec', container, 'node', '--input-type=module', '--eval',
-    "import { chromium } from 'playwright'; const browser = await chromium.launch({headless:true}); const page = await browser.newPage(); await page.setContent('<p>ok</p>'); if (await page.textContent('p') !== 'ok') process.exit(1); await browser.close();"]);
-  console.log('Container smoke test passed: health, OpenAPI, request validation and Chromium.');
+    "import { chromium } from 'playwright'; const browser = await chromium.launch({headless:true,chromiumSandbox:true}); const page = await browser.newPage(); await page.setContent('<p>ok</p>'); if (await page.textContent('p') !== 'ok') process.exit(1); await browser.close();"]);
+  console.log('Container smoke test passed: health, OpenAPI, request validation and sandboxed Chromium.');
 } finally {
   spawnSync('docker', ['rm', '--force', container], { stdio: 'ignore' });
   spawnSync('docker', ['image', 'rm', '--force', image], { stdio: 'ignore' });
