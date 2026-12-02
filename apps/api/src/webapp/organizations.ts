@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { hasPaidAccess, type ActivityEventView, type ActivityPage, type AnalysisView, type ClaimResponse, type CreateOrgWithProfileRequest,
+import { attorneyRangeOf, hasPaidAccess, type ActivityEventView, type ActivityPage, type AnalysisView, type ClaimResponse, type CreateOrgWithProfileRequest,
   type DeletionRequestView, type OrgProfileInput, type OrgView, type Role } from '@arca/contracts';
 import { underwriting } from '@arca/questions';
 import type { AssessmentRepository } from '../assessment/repository.js';
@@ -22,7 +22,9 @@ const profileRecord = (orgId: string, userId: string, profile: OrgProfileInput, 
   contact_name: profile.contactName, contact_role: profile.contactRole, contact_phone: profile.phone ?? null, legal_name: profile.legalName,
   ein: profile.ein ?? null, address_line1: profile.billingAddress.line1, address_city: profile.billingAddress.city,
   address_state: profile.billingAddress.state, address_postal_code: profile.billingAddress.postalCode, address_country: 'US',
-  attorney_range: profile.attorneyRange, practice_states: [...profile.practiceStates], created_by: userId, created_at: at, updated_at: at });
+  // The band follows the exact count when there is one: a form of 0.6.1 sends the band alone.
+  attorney_range: profile.attorneyCount !== undefined ? attorneyRangeOf(profile.attorneyCount) : profile.attorneyRange!,
+  attorney_count: profile.attorneyCount ?? null, practice_states: [...profile.practiceStates], created_by: userId, created_at: at, updated_at: at });
 
 export type OrganizationDeps = {
   access: OrgAccess;
