@@ -82,7 +82,7 @@ export const AnalysisView = z.object({
   scanId: z.string().min(1), domain: z.string().min(1), scanStatus: z.enum(['COMPLETED', 'PARTIAL']), claimedAt: timestamp,
   layer1: Layer1Result, assessment: AssessmentResult.nullable(),
 }).strict();
-export const ClaimResponse = z.object({ claimId: z.string().min(1), email: z.string().email(), expiresAt: timestamp }).strict();
+
 export const UrlResponse = z.object({ url: z.string().min(1) }).strict();
 export const DeletionRequestView = z.object({
   id: z.string().min(1), orgId: z.string().min(1), reason: z.string(), status: z.enum(['pending', 'approved', 'rejected']),
@@ -267,6 +267,24 @@ const phone = z.preprocess(blankAsNull, z.string().trim().max(20).regex(/^\+?[0-
 // An EIN is nine digits; Stripe's us_ein tax id wants it as 12-3456789.
 const ein = z.preprocess(blankAsNull, z.string().trim().regex(/^\d{2}-?\d{7}$/)
   .transform(value => { const digits = value.replace('-', ''); return `${digits.slice(0, 2)}-${digits.slice(2)}`; }).nullable().optional());
+/**
+ * What the pre-checkout can fill in from the scan and the assessment (0.7.0), so the firm is not asked again for what Arca already
+ * knows. Every field is null when it is not known: a partial scan may have no identity, and there may be no assessment yet. Not
+ * asked here, and still typed in by the firm: the contact's name and role, the EIN and the ZIP code.
+ */
+export const ClaimPrefill = z.object({
+  firmName: z.string().nullable(), addressStreet: z.string().nullable(), city: z.string().nullable(),
+  /** Only the state whose Bar registry confirmed a licence: never a guess from the website. */
+  state: usState.nullable(),
+  phone: z.string().nullable(),
+  attorneyCount: z.number().int().min(ATTORNEY_COUNT_MIN).max(ATTORNEY_COUNT_MAX).nullable(),
+  /**
+   * `assessment`: the firm's own answer (B1) in its completed assessment, the count the quote was priced on. The form locks it, and
+   * POST /orgs refuses another. `estimate`: from the website's team or the Bar's matches, a starting point the firm can correct.
+   */
+  attorneyCountSource: z.enum(['assessment', 'estimate']).nullable(),
+}).strict();
+export const ClaimResponse = z.object({ claimId: z.string().min(1), email: z.string().email(), expiresAt: timestamp, prefill: ClaimPrefill }).strict();
 export const OrgProfileInput = z.object({
   contactName: z.string().trim().min(1).max(120),
   contactRole: z.enum(ORG_CONTACT_ROLES),
@@ -305,6 +323,7 @@ export type MemberView = z.infer<typeof MemberView>;
 export type InvitationView = z.infer<typeof InvitationView>;
 export type AnalysisView = z.infer<typeof AnalysisView>;
 export type ClaimResponse = z.infer<typeof ClaimResponse>;
+export type ClaimPrefill = z.infer<typeof ClaimPrefill>;
 export type UrlResponse = z.infer<typeof UrlResponse>;
 export type DeletionRequestView = z.infer<typeof DeletionRequestView>;
 export type AdminOrgView = z.infer<typeof AdminOrgView>;

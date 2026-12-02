@@ -168,7 +168,14 @@ describe('schemas', () => {
   });
 
   it('ClaimResponse, UrlResponse, DeletionRequestView and AdminOrgView parse', () => {
-    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z' }).success).toBe(true);
+    const prefill = { firmName: null, addressStreet: null, city: null, state: null, phone: null, attorneyCount: null, attorneyCountSource: null };
+    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill }).success).toBe(true);
+    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill: { ...prefill,
+      firmName: 'Smith Law', state: 'FL', attorneyCount: 5, attorneyCountSource: 'assessment' } }).success).toBe(true);
+    // Since 0.7.0 the prefill always travels, every field present (null when unknown).
+    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z' }).success).toBe(false);
+    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill: { ...prefill,
+      attorneyCount: 501 } }).success).toBe(false);
     expect(UrlResponse.safeParse({ url: 'http://localhost:3000/app/billing/mock-success' }).success).toBe(true);
     const deletion = {
       id: 'd1', orgId: 'org-1', reason: 'We closed the firm', status: 'pending', requestedAt: '2026-10-25T10:00:00.000Z',
