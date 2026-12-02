@@ -1,5 +1,6 @@
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
+import type { LaunchOptions } from 'playwright';
 import { publicAddresses } from './network.js';
 
 /**
@@ -97,4 +98,14 @@ const BROWSER_ENV = new Set(['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'L
 export function browserEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   return Object.fromEntries(Object.entries(env)
     .filter((entry): entry is [string, string] => entry[1] !== undefined && BROWSER_ENV.has(entry[0].toUpperCase())));
+}
+
+/**
+ * How the crawler and the report renderer start Chromium. Always with Chromium's own sandbox: the crawler runs any website's
+ * JavaScript, and without it (Playwright's `--no-sandbox`) a renderer exploit runs as the API itself. In the container the
+ * sandbox needs user namespaces, which deploy/chromium-seccomp.json allows (compose.yaml); there is no fallback without it,
+ * so a host that cannot sandbox fails the crawl and the render loudly instead of running them unsandboxed.
+ */
+export function browserLaunchOptions(): LaunchOptions & { chromiumSandbox: true } {
+  return { headless: true, timeout: 10_000, env: browserEnv(), chromiumSandbox: true };
 }

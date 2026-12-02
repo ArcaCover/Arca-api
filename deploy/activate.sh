@@ -21,6 +21,7 @@ if [ "$(cat "$payload/target" 2>/dev/null || echo production)" = "pilot" ]; then
   aws ssm get-parameters-by-path --region "$region" --path /arca/pilot --recursive --with-decryption --output json     | python3 "$payload/render-env.py" "$payload/pilot/pilot.env" "$image" > "$rendered"
   install -m 0644 "$payload/pilot/compose.pilot.yaml" "$pilot/compose.pilot.yaml"
   install -m 0644 "$payload/pilot/rest.Caddyfile" "$pilot/rest.Caddyfile"
+  install -m 0644 "$payload/chromium-seccomp.json" "$pilot/chromium-seccomp.json"
   install -m 0755 "$payload/pilot/db/00-roles.sh" "$pilot/db/00-roles.sh"
   install -m 0755 "$payload/pilot/db/migrate.sh" "$pilot/db/migrate.sh"
   # Emptied and filled in place, never removed: the running db container bind-mounts this directory, and a directory removed
@@ -54,6 +55,7 @@ printf 'ARCA_AWS_REGION=%s\n' "$region" >> "$rendered"
 install -d -m 0755 "$root/deploy"
 install -m 0644 "$payload/compose.yaml" "$root/compose.yaml"
 install -m 0644 "$payload/Caddyfile" "$root/deploy/Caddyfile"
+install -m 0644 "$payload/chromium-seccomp.json" "$root/deploy/chromium-seccomp.json"
 # The API's logs go to CloudWatch Logs (DN-13 §9.5) once the stack has their log group (cdk deploy of infra/aws). Until the
 # host can reach it they stay in json-file, so a deploy never waits on the stack. The override is named on the command line,
 # never merged by default: a rollback to an image from before it runs plain compose.yaml.
