@@ -15,7 +15,9 @@ const waitForHealth = async port => {
     try {
       const response = await fetch(`http://127.0.0.1:${port}/health`);
       if (response.ok && (await response.json()).status === 'ok') return;
-    } catch {}
+    } catch {
+      // Not listening yet: try again.
+    }
     await new Promise(resolve => setTimeout(resolve, 500));
   }
   throw new Error('Container did not become healthy within 60 seconds');

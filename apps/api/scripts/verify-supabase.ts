@@ -53,6 +53,8 @@ async function verify() {
     console.log('Supabase verified: persisted mock score 82, three raw sources, domain cache and JSON round-trip.');
   } finally {
     const cleanup = await client.from('scans').delete().in('scan_id', ids);
+    // A failed cleanup must surface even over an earlier failure: it leaves synthetic scans in the database.
+    // eslint-disable-next-line no-unsafe-finally
     if (cleanup.error) throw new Error(`Verification cleanup failed; remove only scans ${ids.join(', ')}`);
     const remaining = await client.from('scan_raw_data').select('scan_id').in('scan_id', ids);
     assert.ifError(remaining.error);

@@ -586,7 +586,7 @@ describe('billing', () => {
 
   it('only the owner manages billing, and only for an active plan', async () => {
     const s = await scene();
-    const { owner, org, admin } = await s.team();
+    const { org, admin } = await s.team();
     await expectFailure(s.service.checkout(admin, org.id, 'monthly'), 'forbidden', 403);
     await expectFailure(s.service.portal(admin, org.id), 'forbidden', 403);
     const unpaid = await s.ownedOrg('sc_unpaid');
