@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
-import { WebsiteData, AttorneyMatch, SourceStatus, type WebsiteSource, type DirectorySource, type SourceResult } from '@arca/contracts';
+import { WebsiteData, AttorneyMatch, SourceStatus, type WebsiteSource, type DirectorySource } from '@arca/contracts';
 
 // Two websites that could not be read at all, both PARTIAL with WEBSITE_UNAVAILABLE and low confidence (DN-12 §14):
 // `blocked` refuses to be read (robots.txt, definitive: cached for the whole window) and `down` could not be reached

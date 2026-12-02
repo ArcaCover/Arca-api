@@ -21,7 +21,6 @@ const Question = z.object({
 }).strict();
 const When = z.enum(['always', 'capa1_no_areas', 'capa1_bar_failed', 'profile_ge_P1', 'profile_ge_P3']);
 const ProfileKey = z.enum(['P0', 'P1', 'P2', 'P3', 'P4']);
-const Level = z.enum(['LOW', 'MEDIUM', 'HIGH']);
 
 export const UnderwritingConfig = z.object({
   _comment: z.string().optional(),

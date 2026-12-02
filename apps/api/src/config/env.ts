@@ -164,6 +164,7 @@ export function loadEnv(source = process.env) {
 
 export const DEFAULT_EMAIL_FROM = 'ARCA <no-reply@arcacover.com>';
 // A bare address, or a display name and one address in angle brackets: one sender, and nothing that could become a header.
+// eslint-disable-next-line no-control-regex -- control characters are what the pattern refuses.
 const SENDER = /^(?:([^<>",;\u0000-\u001f\u007f]{1,64}) <([^<>\s,;]+)>|([^<>\s,;"]+))$/;
 
 function emailSender(value: string): string {
