@@ -1,31 +1,32 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { can, canManageMember, hasPaidAccess, type ActionItemView, type ActionPlanResponse, type ActivityEventView,
+import { randomUUID } from 'node:crypto';
+import { can, canManageMember, hasPaidAccess, type ActionItemView, type ActionPlanResponse,
   type ActivityPage, type AdminAuditPage, type AdminMetricsView, type AdminOrgDetailView, type AdminOrgView, type AnalysisView,
   type AuditActorKind, type BillingView, type ClaimResponse, type CreateActionRequest, type CreateOrgWithProfileRequest,
-  type DeletionRequestView, type EmbeddedCheckoutResponse, type EnrollRequest, type EnrollResponse, type OrgProfileInput,
+  type DeletionRequestView, type EmbeddedCheckoutResponse, type EnrollRequest, type EnrollResponse,
   type InvitationView, type InviteRequest, type MeResponse, type MemberView, type OrgView, type Permission, type PlanView,
   type Role, type UpdateActionRequest, type UpdatePlanRequest } from '@arca/contracts';
-import { underwriting } from '@arca/questions';
 import type { AssessmentRepository } from '../assessment/repository.js';
-import { verifySessionToken } from '../auth/session-token.js';
-import type { ScanRecord, ScanRepository } from '../repositories/types.js';
+import type { ScanRepository } from '../repositories/types.js';
 import { ActionPlanService } from './action-plan.js';
+import { AuditNames, actorKindOf } from './audit-names.js';
 import { AuditTrail } from './audit-trail.js';
 import type { AppUser } from './auth.js';
 import { AuthAdminUnavailable, type AuthAdmin } from './auth-admin.js';
 import { BillingUnavailable, type BillingEvent, type BillingProvider, type CustomerDetails } from './billing.js';
 import { BillingEvents, type ReconcileReport, type WebhookOutcome } from './billing-events.js';
-import { asUuid, isFinished, iso, type FinishedScan } from './common.js';
+import { asUuid, deletionView, iso, sameEmail, secretToken, sha256 } from './common.js';
 import { CONFLICTS, fail, orConflict } from './failure.js';
 import { OrgAccess } from './org-access.js';
+import { OrganizationService } from './organizations.js';
 import { catalogIdsOf, catalogModeOf, catalogPatchOf } from './plans.js';
-import { MemberChangeRefused, WebappConflict, type AuditActor, type AuditRecord,
+import { MemberChangeRefused, WebappConflict, type AuditActor,
   type BillingApplyOutcome, type CheckoutSessionRecord, type CheckoutUiMode,
-  type DeletionRequestRecord, type InvitationRecord, type MembershipRecord, type OrgAnalysisRecord, type OrganizationRecord, type OrgProfileRecord,
+  type InvitationRecord, type MembershipRecord, type OrganizationRecord, type OrgProfileRecord,
   type PlanRecord, type WebappRepository } from './types.js';
 
 // Where they were before the split: the routes and the tests import them from here.
 export { WebappFailure, type FailureCode } from './failure.js';
+export { ACTOR_KIND_OF_ACTION } from './audit-names.js';
 
 // One answer for every claim or invitation POST /auth/enroll cannot use (DN-13 §4.2): unknown, expired, spent, revoked, accepted, or
 // of a deleted organization. The request names no email, so none is revealed either way.
@@ -39,12 +40,6 @@ async function orUnavailable<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-/** The pre-checkout's profile as its row (DN-13 §19): written once, with the organization, by the person who creates it. */
-const profileRecord = (orgId: string, userId: string, profile: OrgProfileInput, at: string): OrgProfileRecord => ({ org_id: orgId,
-  contact_name: profile.contactName, contact_role: profile.contactRole, contact_phone: profile.phone ?? null, legal_name: profile.legalName,
-  ein: profile.ein ?? null, address_line1: profile.billingAddress.line1, address_city: profile.billingAddress.city,
-  address_state: profile.billingAddress.state, address_postal_code: profile.billingAddress.postalCode, address_country: 'US',
-  attorney_range: profile.attorneyRange, practice_states: [...profile.practiceStates], created_by: userId, created_at: at, updated_at: at });
 /**
  * Who the organization's Stripe customer is: the firm's legal name, phone, address and EIN when it gave its profile, so Checkout asks
  * none of it again (DN-13 §19); otherwise its name, as before. The email is always the payer's, the one Checkout shows.
@@ -56,69 +51,12 @@ const customerDetails = (org: OrganizationRecord, payer: AppUser, profile: OrgPr
 /** A Checkout session the organization may be sent to: Stripe's page (hosted) or the client secret ARCA's page mounts (embedded). */
 type OpenCheckout = { sessionId: string; url: string | null; clientSecret: string | null };
 
-const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
 const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-// Claim ids and invitation tokens are bearer secrets: 256 random bits, and only their hash is stored.
-const secretToken = () => randomBytes(32).toString('base64url');
-const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
-const sameEmail = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 const planView = (plan: PlanRecord): PlanView => ({ code: plan.code, name: plan.name, amountCents: plan.amount_cents, currency: plan.currency,
   interval: plan.interval });
 const invitationView = (invitation: InvitationRecord): InvitationView => ({ id: invitation.id, email: invitation.email, role: invitation.role,
   expiresAt: iso(invitation.expires_at) });
-const deletionView = (request: DeletionRequestRecord): DeletionRequestView => ({ id: request.id, orgId: request.org_id, reason: request.reason,
-  status: request.status, requestedAt: iso(request.created_at), reviewedAt: request.reviewed_at && iso(request.reviewed_at),
-  reviewNote: request.review_note });
-
-// The activity (DN-11 §4.3). The actions that only ARCA staff (from /admin/*) or the system ever perform. The views name their actor
-// by this kind, whatever the row stores, so a row written as a member's never shows a staff email; the role views migration
-// corrects the rows DN-10 wrote with the same list.
-export const ACTOR_KIND_OF_ACTION: Readonly<Record<string, Exclude<AuditActorKind, 'member'>>> = Object.freeze({
-  'org.deletion_approved': 'platform', 'org.deletion_rejected': 'platform', 'plan.updated': 'platform',
-  'billing.event_applied': 'system', 'billing.duplicate_subscription': 'system', 'billing.invoice_paid': 'system',
-  'billing.payment_failed': 'system', 'billing.payment_action_required': 'system', 'billing.refunded': 'system', 'billing.dispute': 'system',
-});
-// An action is a string from a row, so the tables below are read by own key only: one named like a property every object has
-// ('constructor', '__proto__') names no entry.
-const entryOf = <T>(table: Readonly<Record<string, T>>, action: string): T | undefined =>
-  Object.hasOwn(table, action) ? table[action] : undefined;
-const actorKindOf = (row: AuditRecord): AuditActorKind => entryOf(ACTOR_KIND_OF_ACTION, row.action) ?? row.actor_kind;
-// What the target of each audited action is, so the back can name it; an action not listed here (a billing event, a deletion
-// request) has no label.
-const TARGETS: Readonly<Record<string, 'user' | 'email' | 'scan' | 'org' | 'action' | 'plan'>> = {
-  'member.joined': 'user', 'member.role_changed': 'user', 'member.removed': 'user',
-  'member.invited': 'email', 'invitation.revoked': 'email',
-  'analysis.claimed': 'scan',
-  'org.created': 'org', 'org.renamed': 'org', 'account.deleted': 'user',
-  'action.created': 'action', 'action.updated': 'action', 'action.deleted': 'action',
-  'plan.updated': 'plan',
-  'platform_admin.granted': 'user', 'platform_admin.revoked': 'user',
-};
-type Change = NonNullable<ActivityEventView['change']>;
-const textOrNull = (value: unknown): string | null | undefined => typeof value === 'string' || value === null ? value : undefined;
-function pair(from: unknown, to: unknown): Change | null {
-  const [before, after] = [textOrNull(from), textOrNull(to)];
-  return before === undefined || after === undefined || before === after ? null : { from: before, to: after };
-}
-const fields = (value: unknown): Record<string, unknown> => typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
-/**
- * The raw `data` of an audit row never leaves the back. Only these fields do, as `{ from, to }`: a role, an action's status, a
- * name and a date. An action update shows its status, or its due date when the status stayed.
- */
-function changeOf({ action, data }: AuditRecord): Change | null {
-  switch (action) {
-    case 'member.role_changed': case 'org.renamed': return pair(data.from, data.to);
-    case 'member.invited': case 'member.joined': return pair(null, data.role);
-    case 'member.removed': case 'account.deleted': return pair(data.role, null);
-    case 'org.created': return pair(null, data.name);
-    case 'action.updated': {
-      const [before, after] = [fields(data.before), fields(data.after)];
-      return pair(before.status, after.status) ?? pair(before.dueDate, after.dueDate);
-    }
-    default: return null;
-  }
-}
 
 export type WebappServiceDeps = {
   repository: WebappRepository; scans: ScanRepository; assessments: AssessmentRepository; billing: BillingProvider;
@@ -139,7 +77,7 @@ export type WebappServiceDeps = {
  * Every rule of the private webapp (DN-10, DN-11). The methods that receive the acting user check its permission and the
  * payment themselves; listAnalyses and listMembers receive only the organization, so their caller runs `authorize` first.
  *
- * A facade while the webapp is split into one service per domain: what has moved (access control, the action plan) is delegated
+ * A facade while the webapp is split into one service per domain: what has moved (access control, the action plan, organizations) is delegated
  * to its own service, built here with only what it uses, so the routes and their tests do not change during the migration.
  */
 export class WebappService {
@@ -151,6 +89,8 @@ export class WebappService {
   private readonly auditTrail: AuditTrail;
   private readonly access: OrgAccess;
   private readonly actionPlan: ActionPlanService;
+  private readonly auditNames: AuditNames;
+  private readonly organizations: OrganizationService;
 
   constructor(private readonly deps: WebappServiceDeps) {
     this.repo = deps.repository;
@@ -163,6 +103,10 @@ export class WebappService {
     this.access = new OrgAccess({ orgs: repo, members: repo, admins: repo, ensureProfile: user => this.ensureProfile(user) });
     this.actionPlan = new ActionPlanService({ access: this.access, actions: repo, analyses: repo, members: repo, profiles: repo,
       audit: this.auditTrail, scans: deps.scans, assessments: deps.assessments, clock });
+    this.auditNames = new AuditNames({ profiles: repo, orgs: repo, scans: deps.scans, actionPlan: this.actionPlan });
+    this.organizations = new OrganizationService({ access: this.access, orgs: repo, analyses: repo, claimTickets: repo, deletions: repo,
+      audit: this.auditTrail, auditLog: repo, auditNames: this.auditNames, scans: deps.scans, assessments: deps.assessments,
+      sessionSecret: deps.sessionSecret, isDurableScan: deps.isDurableScan, ensureProfile: user => this.ensureProfile(user), clock });
   }
 
   /**
@@ -184,24 +128,15 @@ export class WebappService {
     return this.access.requirePlatformAdmin(user);
   }
 
-  /** Step 1 of the claim (DN-10 §4.7): the results page trades its scan session token for a one-use ticket that outlives the magic link. */
-  async issueClaim(scanToken: string): Promise<ClaimResponse> {
-    const session = await verifySessionToken(scanToken, this.deps.sessionSecret);
-    const scan = session && await this.deps.scans.get(session.scanId);
-    if (!session || !scan || scan.email !== session.email) throw fail('unauthorized', 'Invalid or missing scan session token');
-    this.requireClaimable(scan);
-    if (await this.repo.getAnalysisByScan(scan.scan_id)) throw fail('conflict', CONFLICTS.scan_claimed);
-    const claimId = secretToken();
-    const ticket = { id_hash: sha256(claimId), scan_id: scan.scan_id, email: scan.email.toLowerCase(), expires_at: this.at(CLAIM_TTL_MS),
-      used_at: null };
-    await this.repo.createClaimTicket(ticket);
-    return { claimId, email: ticket.email, expiresAt: ticket.expires_at };
+  /** Claims, organizations, analyses, deletion requests and the activity: see OrganizationService. */
+  issueClaim(scanToken: string): Promise<ClaimResponse> {
+    return this.organizations.issueClaim(scanToken);
   }
 
   async me(user: AppUser): Promise<MeResponse> {
     await this.ensureProfile(user);
     const memberships = (await this.repo.listOrganizationsForUser(user.userId)).filter(({ org }) => org.deleted_at === null);
-    return { user: { id: user.userId, email: user.email }, organizations: await Promise.all(memberships.map(({ org, role }) => this.view(org, role))),
+    return { user: { id: user.userId, email: user.email }, organizations: await Promise.all(memberships.map(({ org, role }) => this.organizations.view(org, role))),
       platformAdmin: await this.repo.isPlatformAdmin(user.userId) };
   }
 
@@ -212,7 +147,7 @@ export class WebappService {
    * before the Auth admin API answers, so its failure (503) leaves nothing half made.
    */
   async enroll(req: EnrollRequest): Promise<EnrollResponse> {
-    const email = 'claimId' in req ? await this.enrollableClaim(req.claimId) : await this.enrollableInvitation(req.invitationToken);
+    const email = 'claimId' in req ? await this.organizations.enrollableClaim(req.claimId) : await this.enrollableInvitation(req.invitationToken);
     if (!email) throw fail('gone', ENROLL_REFUSED);
     try {
       await this.requireAuthAdmin().createUser(email);
@@ -256,60 +191,25 @@ export class WebappService {
     }
   }
 
-  /**
-   * Step 2 of the claim: the organization, its owner, the analysis and, from the pre-checkout, the firm profile (DN-13 §19) are written
-   * together, or nothing is. The profile stays out of the audit row, which every owner and admin reads.
-   */
-  async createOrganization(user: AppUser, req: CreateOrgWithProfileRequest): Promise<OrgView> {
-    const { idHash, scan, assessmentId } = await this.redeemable(user, req.claimId);
-    const at = this.timestamp();
-    const org: OrganizationRecord = { id: randomUUID(), name: req.name, domain: scan.canonical_domain, billing_status: 'pending_payment',
-      deleted_at: null, created_by: user.userId, created_at: at };
-    await this.ensureProfile(user);
-    await orConflict(this.repo.createOrganization(org, { org_id: org.id, user_id: user.userId, role: 'owner', invited_by: null, created_at: at },
-      { org_id: org.id, scan_id: scan.scan_id, assessment_id: assessmentId, claimed_by: user.userId, claimed_at: at },
-      req.profile ? profileRecord(org.id, user.userId, req.profile, at) : null));
-    // Spent only once the organization exists: a creation that fails does not burn the ticket.
-    await this.repo.markClaimTicketUsed(idHash, at);
-    await this.audit(user.userId, org.id, 'org.created', org.id, { name: org.name, scanId: scan.scan_id }, 'member');
-    return this.view(org, 'owner');
+  createOrganization(user: AppUser, req: CreateOrgWithProfileRequest): Promise<OrgView> {
+    return this.organizations.createOrganization(user, req);
   }
 
-  async attachAnalysis(user: AppUser, orgId: string, claimId: string): Promise<AnalysisView> {
-    const { org } = await this.authorize(user, orgId, 'analysis.create', { payment: true });
-    const { idHash, scan, assessmentId } = await this.redeemable(user, claimId);
-    const analysis: OrgAnalysisRecord = { org_id: org.id, scan_id: scan.scan_id, assessment_id: assessmentId, claimed_by: user.userId,
-      claimed_at: this.timestamp() };
-    await orConflict(this.repo.claimAnalysis(analysis));
-    await this.repo.markClaimTicketUsed(idHash, analysis.claimed_at);
-    await this.audit(user.userId, org.id, 'analysis.claimed', scan.scan_id, {}, 'member');
-    return this.analysisView(analysis, scan);
+  attachAnalysis(user: AppUser, orgId: string, claimId: string): Promise<AnalysisView> {
+    return this.organizations.attachAnalysis(user, orgId, claimId);
   }
 
-  async orgView(user: AppUser, orgId: string): Promise<OrgView> {
-    const { org, role } = await this.authorize(user, orgId, null, { payment: false });
-    return this.view(org, role);
+  orgView(user: AppUser, orgId: string): Promise<OrgView> {
+    return this.organizations.orgView(user, orgId);
   }
 
-  /** Needs no payment, like reading the organization itself (DN-11 §4.4). The same name again changes and audits nothing. */
-  async renameOrganization(user: AppUser, orgId: string, name: string): Promise<OrgView> {
-    const { org, role } = await this.authorize(user, orgId, 'org.update', { payment: false });
-    if (org.name !== name) {
-      await this.repo.updateOrganizationName(org.id, name);
-      await this.audit(user.userId, org.id, 'org.renamed', org.id, { from: org.name, to: name }, 'member');
-    }
-    return this.view({ ...org, name }, role);
+  renameOrganization(user: AppUser, orgId: string, name: string): Promise<OrgView> {
+    return this.organizations.renameOrganization(user, orgId, name);
   }
 
   /** `orgId` is the id `authorize` returned. */
-  async listAnalyses(orgId: string): Promise<AnalysisView[]> {
-    const views: AnalysisView[] = [];
-    for (const analysis of await this.repo.listAnalyses(orgId)) {
-      // Straight from the scan store, by membership: claimed results outlive the 24 h scan session (DN-10 §4.2).
-      const scan = await this.deps.scans.get(analysis.scan_id);
-      if (scan && isFinished(scan)) views.push(await this.analysisView(analysis, scan));
-    }
-    return views;
+  listAnalyses(orgId: string): Promise<AnalysisView[]> {
+    return this.organizations.listAnalyses(orgId);
   }
 
   /** `orgId` is the id `authorize` returned. */
@@ -366,7 +266,7 @@ export class WebappService {
     // that raced another, or a revoke, finds it closed: the same 410 as above.
     try {
       const { role } = await this.repo.acceptInvitation(invitation.id, user.userId, this.timestamp(), this.actor(user.userId, 'member'));
-      return this.view(org, role);
+      return this.organizations.view(org, role);
     } catch (error) {
       if (error instanceof WebappConflict && error.reason === 'invitation_closed') throw fail('gone', CONFLICTS.invitation_closed);
       throw error;
@@ -538,7 +438,7 @@ export class WebappService {
     const checkout = await orUnavailable(this.deps.billing.checkoutState(sessionId));
     if (!checkout || checkout.orgId?.toLowerCase() !== org.id) throw fail('not_found', 'Checkout session not found');
     await orUnavailable(this.billingEvents.syncCheckout(org.id, checkout));
-    return this.view((await this.repo.getOrganization(org.id)) ?? org, role);
+    return this.organizations.view((await this.repo.getOrganization(org.id)) ?? org, role);
   }
 
   /** What every member sees of the subscription (DN-13 §7.2, DN-11 D10), with no payment needed. */
@@ -576,14 +476,8 @@ export class WebappService {
       customer_id: event.customerId, subscription_id: event.subscriptionId, current_period_end: event.currentPeriodEnd }, this.timestamp());
   }
 
-  /** Only a request: nothing changes until an ARCA person reviews it, and access stays meanwhile (DN-10 §4.5). */
-  async requestDeletion(actor: AppUser, orgId: string, reason: string): Promise<DeletionRequestView> {
-    const { org } = await this.authorize(actor, orgId, 'org.request_deletion', { payment: false });
-    const request: DeletionRequestRecord = { id: randomUUID(), org_id: org.id, requested_by: actor.userId, reason, status: 'pending',
-      reviewed_by: null, reviewed_at: null, review_note: null, created_at: this.timestamp() };
-    await orConflict(this.repo.createDeletionRequest(request));
-    await this.audit(actor.userId, org.id, 'org.deletion_requested', request.id, { reason }, 'member');
-    return deletionView(request);
+  requestDeletion(actor: AppUser, orgId: string, reason: string): Promise<DeletionRequestView> {
+    return this.organizations.requestDeletion(actor, orgId, reason);
   }
 
   /** The action plan (DN-11 §4.2): see ActionPlanService. */
@@ -603,24 +497,8 @@ export class WebappService {
     return this.actionPlan.deleteAction(user, orgId, key);
   }
 
-  /**
-   * The organization's audit log as its owner and admins see it (DN-11 §4.3), with no payment: they keep their trail even
-   * unpaid. Only a member's email shows; ARCA staff and the system are named by kind alone.
-   */
-  async activity(user: AppUser, orgId: string, page: { before?: number; limit: number }): Promise<ActivityPage> {
-    const { org } = await this.authorize(user, orgId, 'activity.read', { payment: false });
-    // One row past the page says whether there is a next one.
-    const rows = await this.repo.listAudit(org.id, { before: page.before, limit: page.limit + 1 });
-    const shown = rows.slice(0, page.limit);
-    const names = this.names();
-    const actor = async (row: AuditRecord): Promise<ActivityEventView['actor']> => {
-      const kind = actorKindOf(row);
-      if (kind !== 'member') return { kind: kind === 'platform' ? 'arca' : 'system', email: null };
-      return { kind: 'member', email: row.actor_user_id === null ? null : await names.email(row.actor_user_id) };
-    };
-    const events = await Promise.all(shown.map(async (row): Promise<ActivityEventView> => ({ id: row.id, at: iso(row.created_at),
-      actor: await actor(row), action: row.action, targetLabel: await names.target(row), change: changeOf(row) })));
-    return { events, nextBefore: rows.length > page.limit ? shown.at(-1)!.seq : null };
+  activity(user: AppUser, orgId: string, page: { before?: number; limit: number }): Promise<ActivityPage> {
+    return this.organizations.activity(user, orgId, page);
   }
 
   async listPlans(): Promise<PlanView[]> {
@@ -657,7 +535,7 @@ export class WebappService {
     if (orgId === null) return { events: [], nextBefore: null };
     const rows = await this.repo.listAllAudit({ orgId, before: page.before, limit: page.limit + 1 });
     const shown = rows.slice(0, page.limit);
-    const names = this.names();
+    const names = this.auditNames.page();
     const events = await Promise.all(shown.map(async row => {
       const actorKind = actorKindOf(row);
       return { id: row.id, at: iso(row.created_at), orgId: row.org_id, orgName: row.org_id === null ? null : await names.org(row.org_id),
@@ -744,29 +622,6 @@ export class WebappService {
     return planView(after);
   }
 
-  /** The checks a claim ticket passes before its scan joins an organization. Spending it is the caller's last step. */
-  private async redeemable(user: AppUser, claimId: string) {
-    const idHash = sha256(claimId);
-    const ticket = await this.repo.getClaimTicket(idHash);
-    if (!ticket || this.expired(ticket.expires_at)) throw fail('gone', 'This claim does not exist or has expired');
-    if (ticket.used_at !== null) throw fail('conflict', 'This claim was already used');
-    if (!sameEmail(ticket.email, user.email)) throw fail('forbidden', 'This claim belongs to another email');
-    const scan = await this.deps.scans.get(ticket.scan_id);
-    if (!scan) throw fail('gone', 'The claimed scan no longer exists');
-    this.requireClaimable(scan);
-    const assessment = await this.deps.assessments.getByScan(scan.scan_id);
-    return { idHash, scan, assessmentId: assessment?.id ?? null };
-  }
-
-  /** The email of a claim that `redeemable` would take, read and not spent; null for any claim it would refuse. */
-  private async enrollableClaim(claimId: string): Promise<string | null> {
-    const ticket = await this.repo.getClaimTicket(sha256(claimId));
-    if (!ticket || this.expired(ticket.expires_at) || ticket.used_at !== null) return null;
-    const scan = await this.deps.scans.get(ticket.scan_id);
-    if (!scan || !isFinished(scan) || this.deps.isDurableScan?.(scan.scan_id) === false) return null;
-    return ticket.email.toLowerCase();
-  }
-
   /** The email of an invitation that acceptInvitation would take; null for any invitation it would refuse. */
   private async enrollableInvitation(token: string): Promise<string | null> {
     const invitation = await this.repo.findInvitationByHash(sha256(token));
@@ -778,23 +633,6 @@ export class WebappService {
   private requireAuthAdmin(): AuthAdmin {
     if (!this.deps.authAdmin) throw new Error('The webapp has no Auth admin');
     return this.deps.authAdmin;
-  }
-
-  private requireClaimable(scan: ScanRecord): asserts scan is FinishedScan {
-    if (!isFinished(scan)) throw fail('conflict', 'Only a completed scan can be claimed');
-    if (this.deps.isDurableScan?.(scan.scan_id) === false) throw fail('conflict', 'A scan with an injected fault cannot be claimed');
-  }
-
-  private async analysisView(analysis: OrgAnalysisRecord, scan: FinishedScan): Promise<AnalysisView> {
-    const assessment = await this.deps.assessments.getByScan(scan.scan_id);
-    return { scanId: scan.scan_id, domain: scan.canonical_domain, scanStatus: scan.status, claimedAt: iso(analysis.claimed_at), layer1: scan.result,
-      // The firm's own members, never Arca's underwriters: bank 4.0's audit and summary stay out (DN-14).
-      assessment: assessment?.status === 'COMPLETED' && assessment.result ? ('outcome' in assessment.result ? underwriting.publicResult(assessment.result) : assessment.result) : null };
-  }
-
-  private async view(org: OrganizationRecord, role: Role): Promise<OrgView> {
-    return { id: org.id, name: org.name, domain: org.domain, billingStatus: org.billing_status, role,
-      deletionPending: (await this.repo.getPendingDeletionRequest(org.id)) !== null, paidAccess: hasPaidAccess(org.billing_status) };
   }
 
   /** The caller goes on with `user_id`, the id as stored. */
@@ -859,33 +697,6 @@ export class WebappService {
   /** See AuditTrail.actor. */
   private actor(actor: string | null, actorKind: AuditActorKind): AuditActor {
     return this.auditTrail.actor(actor, actorKind);
-  }
-
-  /** Readable names for one page of the audit log, each looked up once. Whatever cannot be named is null. */
-  private names() {
-    const cache = new Map<string, Promise<string | null>>();
-    const once = (key: string, read: () => Promise<string | null>) => {
-      if (!cache.has(key)) cache.set(key, read());
-      return cache.get(key)!;
-    };
-    const email = (userId: string) => once(`user:${userId}`, async () => (await this.repo.getProfile(userId))?.email ?? null);
-    const org = (orgId: string) => once(`org:${orgId}`, async () => (await this.repo.getOrganization(orgId))?.name ?? null);
-    const actionTitle = async (orgId: string | null, key: string) => orgId === null ? null : this.actionPlan.titleOf(orgId, key);
-    const target = async (row: AuditRecord): Promise<string | null> => {
-      const { target } = row;
-      if (target === null) return null;
-      switch (entryOf(TARGETS, row.action)) {
-        case 'user': return email(target);
-        case 'email': case 'plan': return target;
-        case 'scan': return once(`scan:${target}`, async () => (await this.deps.scans.get(target))?.canonical_domain ?? null);
-        case 'org': return org(target);
-        // A deleted action of the organization's own keeps the title it was audited with.
-        case 'action': return (await once(`action:${row.org_id}:${target}`, () => actionTitle(row.org_id, target)))
-          ?? (typeof row.data.title === 'string' ? row.data.title : null);
-        default: return null;
-      }
-    };
-    return { email, org, target };
   }
 
   private timestamp() { return new Date(this.now()).toISOString(); }
