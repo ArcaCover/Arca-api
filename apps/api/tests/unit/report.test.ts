@@ -27,7 +27,7 @@ describe('Quick Scan Report content', () => {
       expect(html).toContain(label);
     }
     expect(html).toContain('AI usage policy published on the website');
-    expect(html).toMatch(/not an offer of insurance/i);
+    expect(html).not.toMatch(/provisional|indicative|estimate|not an offer of insurance|\bdemo\b|draft/i);
   });
 
   it('says plainly when evidence is partial and no decision can be made', () => {
@@ -58,7 +58,7 @@ describe('Quick Scan Report content', () => {
       // The score block says why; the generic notice about sources is not repeated, and no decision is implied.
       expect(html).not.toMatch(/did not answer in full/i);
       expect(html).toMatch(/not enough public evidence yet for an underwriting decision/i);
-      expect(html).toMatch(/not an offer of insurance, a quote or an underwriting decision/i);
+      expect(html).not.toMatch(/not an offer of insurance/i);
       // The firm name falls back to the domain, the one thing known about a site that was not read.
       expect(html).toContain(`<h1>${domain}</h1>`);
       expect(html.match(new RegExp(domain.replaceAll('.', '\.'), 'g'))).toHaveLength(2);

@@ -472,14 +472,19 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
     const lost = best.points! - a.pointsApplied;
     if (lost <= 0) return [];
     const entry = bankEntry(a.id, facts);
-    return [{ id: a.id, lost, category: question.category, why: a.questionTextAsAsked, what: entry.options[best.id] ?? best.id }];
+    return [{ id: a.id, lost, category: question.category, why: a.questionTextAsAsked, what: entry.options[best.id] ?? best.id,
+      improvement: entry.improvement ?? null }];
   }).sort((x, y) => y.lost - x.lost || x.id.localeCompare(y.id));
   const actionPlan = losses.flatMap(loss => {
+    // Only a practice the firm can improve is a step, worded as the improvement: never the question with its best answer,
+    // and never a question about the firm's history, which would read as an accusation (bank.ts, `improvement`).
+    if (!loss.improvement) return [];
     const category = categories.find(c => c.key === CATEGORY_KEY[loss.category])!;
     const gain = round2(Math.min(loss.lost, category.max - category.score));
     // Every answer that lost points is a step, even where Layer 1 already fills the category: pointsGain is what the score
     // would gain (0 there), and the practice is still the better one.
-    return [{ id: `improve:${loss.id}`, domain: CATEGORY_KEY[loss.category], title: loss.why, detail: `Next step: ${loss.what}.`, pointsGain: Math.max(0, gain) }];
+    return [{ id: `improve:${loss.id}`, domain: CATEGORY_KEY[loss.category], title: loss.improvement.title, detail: loss.improvement.detail,
+      pointsGain: Math.max(0, gain) }];
   });
 
   let outcome: UnderwritingResult['outcome'];
@@ -501,7 +506,8 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
         what: loss.what, why: loss.why, dueDays: config.conditions.due_days, fromQuestion: loss.id })) : [] } };
   } else if (decision.kind === 'DECLINE') {
     outcome = { type: 'declined', declined: { bookingUrl, reassessAfterDays: config.decline_reassess_days,
-      message: `We can’t offer coverage on these answers today. The steps below show what would change that, and you can reassess in ${config.decline_reassess_days} days.` } };
+      // Says nothing of what weighed against the firm: no rule, no answer, no score. The improvements below it are the way forward.
+      message: `We can’t offer coverage based on this assessment. The improvements below are what would change the result. You can run a new assessment in ${config.decline_reassess_days} days.` } };
   } else {
     const isSenior = decision.kind === 'REFERRAL_SENIOR';
     outcome = { type: 'schedule', schedule: { bookingUrl, withWhom: isSenior ? 'senior underwriter' : 'underwriter',

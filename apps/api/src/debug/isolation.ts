@@ -71,4 +71,9 @@ export class RoutingAssessmentRepository implements AssessmentRepository {
   // A policy lives beside its assessment: an isolated assessment's policy never reaches the durable store.
   policy(assessmentId: string) { return this.of(assessmentId).policy(assessmentId); }
   issuePolicy(issue: PolicyIssue) { return this.of(issue.assessment_id).issuePolicy(issue); }
+  async declinedUntil(canonicalDomain: string) {
+    const ends = (await Promise.all([this.durable.declinedUntil(canonicalDomain), this.overlay.declinedUntil(canonicalDomain)]))
+      .filter((end): end is string => end !== null).sort();
+    return ends.at(-1) ?? null;
+  }
 }

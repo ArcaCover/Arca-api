@@ -279,6 +279,21 @@ describe('the result (§10–§15)', () => {
       'DG-1': one('DG1-unsure'), C3: one('C3-unsure'), 'P3-3': one('P33-none'), C2: one('C2-renewing') }, layer1);
     expect(declined.compositeScore).toBeLessThan(25);
     expect(declined.outcome).toMatchObject({ type: 'declined', declined: { bookingUrl: BOOKING, reassessAfterDays: 90 } });
+    // The decline names no rule and no answer; its steps are improvements, never the firm's history (C1's claim, C3).
+    const ids = declined.actionPlan.map(step => step.id);
+    expect(ids).not.toContain('improve:C1');
+    expect(ids).not.toContain('improve:C3');
+    for (const step of declined.actionPlan) expect(step.title).not.toMatch(/\?$/);
+    expect(JSON.stringify(declined.outcome)).not.toMatch(/claim|knock|floor|score|provisional|indicative/i);
+  });
+  it('words every step of the action plan as an improvement, and only questions about a practice have one', () => {
+    const history = ['C1', 'C3', 'P2-3', 'PS-1', 'P0-1', 'P3-4'];
+    for (const id of history) expect(BANK[id]?.improvement).toBeUndefined();
+    for (const [id, question] of Object.entries(config.questions)) {
+      if (!question.category || question.open || history.includes(id)) continue;
+      const entries = id === 'P3-3' ? [BANK['P3-3a']!, BANK['P3-3b']!] : [BANK[id]!];
+      for (const entry of entries) expect(entry.improvement?.title, id).toMatch(/^[A-Z][^?]*$/);
+    }
   });
   it('binds with conditions in the band below auto-bind, listing at most three fixes from the answers', () => {
     const layer1 = fixtureResult();

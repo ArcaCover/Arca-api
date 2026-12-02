@@ -1,6 +1,6 @@
 import { extendZodWithOpenApi, OpenAPIRegistry, OpenApiGeneratorV31 } from '@asteasolutions/zod-to-openapi';
 import { z } from 'zod';
-import { CachedScanResponse, StartedScanResponse, PollResponse, ScanRequest, StartedAssessmentResponse, AssessmentView, AssessmentResult, SaveAnswerRequest, CompleteRequest, AssessmentError, IssuePolicyRequest, Policy, PolicyConflictResponse } from '@arca/contracts';
+import { CachedScanResponse, ScanErrorResponse, StartedScanResponse, PollResponse, ScanRequest, StartedAssessmentResponse, AssessmentView, AssessmentResult, SaveAnswerRequest, CompleteRequest, AssessmentError, IssuePolicyRequest, Policy, PolicyConflictResponse } from '@arca/contracts';
 extendZodWithOpenApi(z);
 export function buildOpenApiDocument() {
   const registry = new OpenAPIRegistry();
@@ -64,6 +64,7 @@ export function buildOpenApiDocument() {
           result: { ...result, meta: { ...result.meta, cached: true } } } },
       }) },
       400: { description: 'Invalid email or missing domain (invalid_request), a domain that belongs to an email provider (personal_email_domain), or an unresolvable domain (invalid_domain)', content: json(error, invalid) },
+      409: { description: 'The domain has a declined assessment whose reassessment window is still open (reassessment_locked); availableFrom is the first day it can be scanned again', content: json(ScanErrorResponse) },
       429: { description: '10 requests per IP/hour or 3 per email/hour exceeded', content: json(error, {
         rateLimited: { summary: 'Rate limit exceeded', value: { error: 'rate_limited', message: 'Scan request limit exceeded' } },
       }), headers: { 'Retry-After': { schema: { type: 'integer' }, description: 'Seconds until retry' } } },
@@ -126,7 +127,7 @@ export function buildOpenApiDocument() {
     security: [{ sessionToken: [] }], request: { params: assessmentParams },
     responses: { ...assessmentErrors,
       200: { description: 'The report', content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } } },
-      409: { description: 'The assessment is not completed yet, so there is no report (incomplete)', content: json(AssessmentError) },
+      409: { description: 'The assessment is not completed yet (incomplete), or it was declined, which has no report (conflict)', content: json(AssessmentError) },
       503: { description: 'The report could not be rendered, or rendering is not configured on this server (report_unavailable)', content: json(error) } } });
   registry.registerPath({ method: 'post', path: '/assessment/{assessmentId}/policy', summary: 'Issue the policy of a quote',
     description: 'The firm names a limit of the quote and a payment plan; every amount is recomputed from the config frozen in the assessment, never taken from the request. The number comes from a database sequence. Idempotent: the same limit and plan again return the same policy. No payment is taken until a carrier backs the policy.',

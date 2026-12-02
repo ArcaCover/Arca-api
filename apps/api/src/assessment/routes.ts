@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { CompleteRequest, IssuePolicyRequest, PolicyConflictResponse, SaveAnswerRequest, StartedAssessmentResponse } from '@arca/contracts';
+import { CompleteRequest, IssuePolicyRequest, isUnderwritingResult, PolicyConflictResponse, SaveAnswerRequest, StartedAssessmentResponse } from '@arca/contracts';
 import { verifySessionToken } from '../auth/session-token.js';
 import type { ScanRepository } from '../repositories/types.js';
 import type { AssessmentRepository } from './repository.js';
@@ -90,6 +90,10 @@ export function assessmentRoutes(deps: { scans: ScanRepository; repository: Asse
     const record = await deps.service.get(c.req.param('assessmentId'));
     if (deps.reportFault?.(record.scan_id)) return c.json({ error: 'report_unavailable', message: 'Injected report failure' }, 503);
     if (!isCompleted(record)) throw new AssessmentFailure('incomplete', 'Complete the assessment before requesting its report');
+    // No report for a declined application: it would carry the score and tier the results screen no longer shows.
+    if (isUnderwritingResult(record.result) && record.result.outcome.type === 'declined') {
+      throw new AssessmentFailure('conflict', 'There is no report for this assessment');
+    }
     if (!deps.renderReport) return c.json({ error: 'report_unavailable', message: 'Report rendering is not configured' }, 503);
     const html = renderAssessmentHtml(record);
     // Answered here: this sub-app's error handler would blame saving or loading the assessment, which worked.

@@ -48,9 +48,24 @@ export interface AssessmentRepository {
    * calls get the same policy. The store numbers it; the caller never does.
    */
   issuePolicy(issue: PolicyIssue): Promise<{ created: boolean; policy: PolicyRecord }>;
+  /**
+   * Until when a declined assessment holds the domain from a new scan: its completion plus the `reassessAfterDays` its own
+   * result carries, the latest across the domain's declined assessments; null when none holds it.
+   */
+  declinedUntil(canonicalDomain: string): Promise<string | null>;
 }
 const mutable = new Set(['status', 'planner', 'planner_model', 'prompt_version', 'plan', 'rendered', 'answers',
   'result', 'attested_at', 'updated_at', 'completed_at', 'answer_write_count']);
+
+/** The latest end of a reassessment window among these assessments: what public.declined_until computes in the database. */
+export function latestDeclinedUntil(records: AssessmentRecord[]): string | null {
+  const ends = records.flatMap(record => {
+    const result = record.result;
+    if (record.status !== 'COMPLETED' || !record.completed_at || !result || !('outcome' in result) || result.outcome.type !== 'declined') return [];
+    return [Date.parse(record.completed_at) + result.outcome.declined.reassessAfterDays * 86_400_000];
+  });
+  return ends.length ? new Date(Math.max(...ends)).toISOString() : null;
+}
 
 /** Deliberately ephemeral. Reusing this object survives an app recreation, never a process restart. */
 export class InMemoryAssessmentRepository implements AssessmentRepository {
@@ -122,6 +137,9 @@ export class InMemoryAssessmentRepository implements AssessmentRepository {
   async planningBefore(before: string) {
     return structuredClone([...this.records.values()].filter(record => record.status === 'PLANNING' && record.updated_at < before));
   }
+  async declinedUntil(canonicalDomain: string) {
+    return latestDeclinedUntil([...this.records.values()].filter(record => record.layer1_snapshot.domain === canonicalDomain));
+  }
   async policy(assessmentId: string) { return structuredClone(this.policies.get(assessmentId) ?? null); }
   async issuePolicy({ number_state: state, ...issue }: PolicyIssue) {
     // No await before the write: the check and the insert are one in-process step, as the database's lock makes them one there.
@@ -167,6 +185,12 @@ export class SupabaseAssessmentRepository implements AssessmentRepository {
     const { data, error } = await this.client.from('assessments').select('*').eq('status', 'PLANNING').lt('updated_at', before).limit(100);
     if (error) throw new Error('Unable to recover assessments', { cause: error });
     return data ?? [];
+  }
+  async declinedUntil(canonicalDomain: string): Promise<string | null> {
+    const { data, error } = await this.client.rpc('declined_until', { p_domain: canonicalDomain });
+    if (error) throw new Error('Unable to read the reassessment window', { cause: error });
+    // Postgres prints the instant its own way; the caller compares instants, so it gets ISO.
+    return data ? new Date(data as string).toISOString() : null;
   }
   async policy(assessmentId: string): Promise<PolicyRecord | null> {
     const { data, error } = await this.client.from('policies').select('*').eq('assessment_id', assessmentId).maybeSingle();

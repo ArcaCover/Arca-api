@@ -38,8 +38,9 @@ describe('the policies table and issue_policy', () => {
   });
   afterAll(async () => { await db?.close(); });
 
-  async function completed(scanId: string): Promise<string> {
+  async function completed(scanId: string, given = answers, zeroed = false): Promise<string> {
     const result = fixtureResult({ scanId });
+    if (zeroed) for (const key of ['aiGovernance', 'professionalStanding', 'firmMaturity'] as const) result.preScore.categories[key].score = 0;
     await db.query(`insert into public.scans (scan_id,email,canonical_domain,domain_resolution,status,result,created_at,completed_at)
       values ($1,'contact@smithlaw.com','smithlaw.com',$2,'COMPLETED',$3,$4,$4)`,
     [scanId, JSON.stringify({ status: 'RESOLVED', canonicalDomain: 'smithlaw.com', source: 'request', reason: null }),
@@ -53,7 +54,7 @@ describe('the policies table and issue_policy', () => {
       const view = AssessmentView.parse(service.view(await service.get(record.id)));
       const pending = view.questions.find(q => !view.answers[q.id]);
       if (!pending) break;
-      await service.save(record.id, pending.id, answers[pending.id]!);
+      await service.save(record.id, pending.id, given[pending.id]!);
     }
     await service.complete(record.id);
     return record.id;
@@ -108,6 +109,16 @@ describe('the policies table and issue_policy', () => {
     await expect(db.query('delete from public.policies where assessment_id=$1', [id])).rejects.toThrow('never deleted');
     await db.query(`update public.policies set status = 'cancelled' where assessment_id=$1`, [id]);
     await expect(db.query(`update public.policies set status = 'issued' where assessment_id=$1`, [id])).rejects.toThrow('can only be cancelled');
+  });
+  it('computes the reassessment window of a declined assessment in the database', async () => {
+    expect(await repository.declinedUntil('smithlaw.com')).toBeNull(); // quoted assessments hold nothing
+    await completed('sc_declined', { ...answers, C1: many('C1-claim-2to5y'), C2: one('C2-renewing'), C3: one('C3-unsure'),
+      'P3-1': one('P31-no-rule'), 'P3-2': one('P32-time'), 'DG-1': one('DG1-unsure'), 'P3-3': one('P33-none') }, true);
+    expect(await repository.declinedUntil('smithlaw.com')).toBe(new Date(NOW + 90 * 86_400_000).toISOString());
+    expect(await repository.declinedUntil('other.com')).toBeNull();
+    const execute = (await db.query<{ anon: boolean; service: boolean }>(`select has_function_privilege('anon','public.declined_until(text)','execute') as anon,
+      has_function_privilege('service_role','public.declined_until(text)','execute') as service`)).rows[0]!;
+    expect(execute).toEqual({ anon: false, service: true });
   });
   it('lets the service role read policies and write them only through the RPC', async () => {
     const grants = (await db.query<{ privilege_type: string }>(`select privilege_type from information_schema.role_table_grants

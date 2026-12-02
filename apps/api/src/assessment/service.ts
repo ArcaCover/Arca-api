@@ -320,14 +320,15 @@ export class AssessmentService {
   async issuePolicy(id: string, request: IssuePolicyRequest): Promise<{ created: boolean; policy: Policy }> {
     const record = await this.get(id);
     // The server defends itself, whatever the front shows: no policy is issued where binding is off (production, until a carrier).
-    if (!this.binding()) throw new AssessmentFailure('conflict', 'Policy issue is switched off on this server (BINDING_ENABLED=false)');
+    if (!this.binding()) throw new AssessmentFailure('conflict', 'Policies cannot be issued from this assessment');
     if (record.status !== 'COMPLETED' || !record.result) throw new AssessmentFailure('incomplete', 'Complete the assessment before issuing its policy');
     if (!isUnderwriting(record) || !isUnderwritingResult(record.result) || record.result.outcome.type !== 'quote') {
       throw new AssessmentFailure('conflict', 'Only an assessment whose outcome is a quote issues a policy');
     }
     const config = record.bank_snapshot.config;
     if (!config.payment || !config.policy) {
-      throw new AssessmentFailure('conflict', `This quote was scored with config ${config.config_version}, which has no payment terms`);
+      // Scored with a config before payment terms (1.1.0, 1.2.0): the message names no internal version, it may reach a screen.
+      throw new AssessmentFailure('conflict', 'This quote has no payment options, so no policy can be issued from it');
     }
     const settle = (stored: { created: boolean; policy: PolicyRecord }) => {
       const policy = toPolicy(stored.policy);

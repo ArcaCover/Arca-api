@@ -93,7 +93,11 @@ describe('the assessment service on bank 4.0', () => {
       const html = renderAssessmentHtml(stored);
       expect(html).toContain('Score by category');
       expect(html).not.toContain('usage profile');
-      if (kind === 'quote') expect(html).toMatch(/Indicative quote[\s\S]*\$\d/);
+      // A finished report: no provisional or demo language, no internal versions, nothing contractual.
+      expect(html).not.toMatch(/provisional|indicative|estimate|not an offer|\bdemo\b|draft|illustrative/i);
+      expect(html).not.toContain(stored.bank_version === '4.0' ? 'Question bank' : '__never__');
+      expect(html).not.toMatch(/Configuration \d|config(uration)? version|clause|policy wording/i);
+      if (kind === 'quote') expect(html).toMatch(/<h2>Quote<\/h2>[\s\S]*\$\d/);
       else { expect(html).toContain('Book a time'); expect(html).not.toMatch(/\$\d/); }
     }
   });

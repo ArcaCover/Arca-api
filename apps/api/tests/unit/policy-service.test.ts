@@ -115,7 +115,7 @@ describe('issuing a policy', () => {
     const { id, result } = await completed(service);
     expect(quoteOf(result).limits.every(l => l.paymentOptions === undefined)).toBe(true);
     await expect(service.issuePolicy(id, { limitAmount: 1_000_000, paymentOption: 'annual' }))
-      .rejects.toMatchObject({ code: 'conflict', status: 409, message: expect.stringContaining('1.1.0') });
+      .rejects.toMatchObject({ code: 'conflict', status: 409, message: expect.stringContaining('no payment options') });
   });
   it('prices from the frozen config, not from the config the server runs today', async () => {
     const { repository, service } = setup();
@@ -158,7 +158,7 @@ describe('BINDING_ENABLED', () => {
     expect(quoteOf(result)).toEqual({ ...plain, limits: plain.limits.map(({ paymentOptions: _plans, ...limit }) => limit) });
     expect({ ...result, outcome: null }).toEqual({ ...withPlans, assessmentId: id, outcome: null });
     await expect(off.issuePolicy(id, { limitAmount: 1_000_000, paymentOption: 'annual' }))
-      .rejects.toMatchObject({ code: 'conflict', status: 409, message: expect.stringContaining('BINDING_ENABLED') });
+      .rejects.toMatchObject({ code: 'conflict', status: 409, message: expect.stringContaining('cannot be issued') });
     expect((await off.result(id)).outcome).toEqual(result.outcome);
   });
   it('off after a policy was issued: GET still reads it, and the stored quote no longer shows its plans', async () => {

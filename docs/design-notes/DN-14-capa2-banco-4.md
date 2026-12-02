@@ -176,3 +176,22 @@ Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
   409). Hoy no pasa: producción nunca lo ha tenido encendido.
 - El repo del back **no tiene `CLAUDE.md`**: opera sin una fuente de verdad equivalente a la del front, lo que explica
   desalineaciones vistas entre los dos repos. Pendiente, fuera de este cambio.
+
+## 7. Encuadre en firme: el reporte, el rechazo y la ventana de reevaluación (2026-12-03)
+
+- **Los PDF se leen como reportes terminados.** Fuera del de assessment y del Quick Scan: "provisional", "indicative",
+  "estimate", "not an offer of insurance", el aviso de demo y las versiones internas (banco, config, scoring). La sección
+  de la cotización se titula "Quote" y las condiciones "Improvements to complete within 90 days": no hay cláusulas ni
+  términos de cobertura. El reporte del banco demo anterior conserva su aviso de demo (es verdad para ese banco), pero ya
+  no imprime versiones; con la sesión de 24 h, ese PDF ya no se puede pedir de ningún assessment real.
+- **Un `declined` no tiene reporte**: `GET /assessment/:id/report.pdf` responde `409 conflict`.
+- **Textos que llegan a pantalla.** El mensaje de `declined` no nombra regla, respuesta ni score. El plan de acción usa
+  el texto de mejora de cada pregunta (`improvement` en `bank.ts`), nunca la pregunta con su mejor respuesta; las
+  preguntas de historial (C1, C3, P2-3, PS-1) y las de uso de IA (P0-1, P3-4) no generan pasos. Las condiciones de una
+  cotización no cambian (fuera del alcance: dependen de las mismas pérdidas que el scoring).
+- **`reassessAfterDays` se hace cumplir.** `POST /scan` responde `409 reassessment_locked` con `availableFrom` (día en
+  America/New_York) mientras un assessment `declined` del dominio esté dentro de su ventana, medida desde su
+  `completed_at` con los días que lleva su propio resultado. Se comprueba antes del caché de scans, que es otra ventana:
+  un resultado en caché nunca deja empezar a un dominio retenido. La base lo calcula con la RPC `declined_until`
+  (migración `20261203000001_reassessment_window.sql`, que **también necesita `npm run db:push` a mano en producción**).
+  El bloqueo es por dominio, cualquiera que sea el email. Los escenarios de debug inyectados no lo consultan.
