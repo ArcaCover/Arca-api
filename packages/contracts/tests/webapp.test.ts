@@ -5,7 +5,7 @@ import {
   AdminAuditEventView, AdminAuditPage, AdminMetricsView, AdminOrgDetailView, AdminOrgView, AnalysisView, AttachAnalysisRequest, BILLING_STATUSES,
   BillingSyncRequest, BillingView,
   CheckoutRequest, ClaimResponse, CreateActionRequest, CreateClaimRequest, CreateOrgRequest, DeletionRequestBody, DeletionRequestView,
-  InvitationView, InviteRequest, MeResponse, MemberView, OrgView, PERMISSIONS, PlanView, ROLES, ROLE_PERMISSIONS, ReviewRequest,
+  InvitationView, InviteRequest, MeResponse, MemberView, OrgView, PERMISSIONS, PlanView, Policy, PolicyView, ROLES, ROLE_PERMISSIONS, ReviewRequest,
   SetRoleRequest, UpdateActionRequest, UpdateOrgRequest, UpdatePlanRequest, UrlResponse,
   can, canManageMember, hasPaidAccess,
   type BillingStatus, type Permission, type Role,
@@ -152,6 +152,21 @@ describe('schemas', () => {
     expect(InvitationView.safeParse({ ...invitation, role: 'owner' }).success).toBe(false);
   });
 
+  it('PolicyView is the assessment\'s Policy plus the insured firm, and nothing else', () => {
+    const policy = { policyId: '6f1c2b1e-2d3a-4b5c-8d9e-0a1b2c3d4e5f', policyNumber: 'ARCA-FL-2026-000001', assessmentId: 'as_1',
+      limitAmount: 1_000_000, annualPremium: 4_800, paymentOption: 'monthly', totalAmount: 5_040, installmentCount: 12,
+      installmentAmount: 420, firstInstallmentAmount: 420, effectiveFrom: '2026-12-03', effectiveTo: '2027-12-03', status: 'issued',
+      issuedAt: '2026-12-03T15:00:00.000Z' };
+    expect(Policy.safeParse(policy).success).toBe(true);
+    const view = { ...policy, insured: { name: 'Smith Law', domain: 'smithlaw.com' } };
+    expect(PolicyView.safeParse(view).success).toBe(true);
+    expect(PolicyView.safeParse({ ...view, insured: { name: 'Smith Law', domain: null } }).success).toBe(true);
+    expect(PolicyView.safeParse(policy).success).toBe(false);
+    expect(PolicyView.safeParse({ ...view, extra: true }).success).toBe(false);
+    expect(PolicyView.safeParse({ ...view, insured: { name: '', domain: 'smithlaw.com' } }).success).toBe(false);
+    // Every field of a Policy is a field of a PolicyView: one definition, extended, never copied.
+    expect(Object.keys(PolicyView.shape).filter(key => key !== 'insured')).toEqual(Object.keys(Policy.shape));
+  });
   it('AnalysisView wraps a layer 1 result and an optional assessment', () => {
     const analysis = {
       scanId: 'sc_fixture', domain: 'smithlaw.com', scanStatus: 'COMPLETED', claimedAt: '2026-10-25T10:00:00.000Z',

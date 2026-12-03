@@ -64,6 +64,8 @@ export interface AssessmentRepository {
     : Promise<{ issued: boolean; policy: PolicyRecord }>;
   /** Whether the organization holds an issued policy in force on that day (YYYY-MM-DD). */
   policyInForce(orgId: string, day: string): Promise<boolean>;
+  /** The organization's issued policies, the most recently issued first. Pending and cancelled ones are left out. */
+  issuedPolicies(orgId: string): Promise<PolicyRecord[]>;
   /**
    * Until when a declined assessment holds the domain from a new scan: its completion plus the `reassessAfterDays` its own
    * result carries, the latest across the domain's declined assessments; null when none holds it.
@@ -79,6 +81,10 @@ export function newYorkDay(instant: number): string {
 }
 export function addDays(day: string, days: number): string {
   return new Date(Date.parse(`${day}T00:00:00.000Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+/** The most recently issued policy first; on the same instant, the one opened last. */
+export function newestIssuedFirst(a: PolicyRecord, b: PolicyRecord): number {
+  return (b.issued_at ?? '').localeCompare(a.issued_at ?? '') || b.created_at.localeCompare(a.created_at);
 }
 /** A policy row as the store printed it, in the shape the in-memory store keeps: instants in ISO with Z, days as YYYY-MM-DD. */
 function policyRow(row: PolicyRecord): PolicyRecord {
@@ -214,6 +220,10 @@ export class InMemoryAssessmentRepository implements AssessmentRepository {
       policy_number: `ARCA-${policy.number_state}-${day.slice(0, 4)}-${String(this.policySequence.next++).padStart(6, '0')}` });
     return { issued: true, policy: structuredClone(policy) };
   }
+  async issuedPolicies(orgId: string) {
+    return structuredClone([...this.policies.values()].filter(policy => policy.org_id === orgId && policy.status === 'issued')
+      .sort(newestIssuedFirst));
+  }
   async policyInForce(orgId: string, day: string) {
     return [...this.policies.values()].some(policy => policy.org_id === orgId && policy.status === 'issued'
       && policy.effective_from! <= day && day < policy.effective_to!);
@@ -287,5 +297,11 @@ export class SupabaseAssessmentRepository implements AssessmentRepository {
     const { data, error } = await this.client.rpc('policy_in_force', { p_org_id: orgId, p_day: day });
     if (error) throw new Error('Unable to read the organization\'s policies', { cause: error });
     return data === true;
+  }
+  async issuedPolicies(orgId: string) {
+    const { data, error } = await this.client.from('policies').select('*').eq('org_id', orgId).eq('status', 'issued')
+      .order('issued_at', { ascending: false }).order('created_at', { ascending: false });
+    if (error) throw new Error('Unable to read the organization\'s policies', { cause: error });
+    return (data as PolicyRecord[]).map(policyRow).sort(newestIssuedFirst);
   }
 }

@@ -1,6 +1,6 @@
 import type { SourceName } from '@arca/contracts';
-import type { AnswerEvent, AssessmentRecord, AssessmentRepository, AssessmentUpdate, InMemoryAssessmentRepository,
-  PolicyOpen } from '../assessment/repository.js';
+import { newestIssuedFirst, type AnswerEvent, type AssessmentRecord, type AssessmentRepository, type AssessmentUpdate,
+  type InMemoryAssessmentRepository, type PolicyOpen } from '../assessment/repository.js';
 import type { InMemoryRepository } from '../repositories/in-memory.js';
 import type { ApifyRunUpdate, RawRecord, ReserveApifyRun, ScanRecord, ScanRepository } from '../repositories/types.js';
 
@@ -81,6 +81,9 @@ export class RoutingAssessmentRepository implements AssessmentRepository {
   }
   async policyInForce(orgId: string, day: string) {
     return (await this.durable.policyInForce(orgId, day)) || this.overlay.policyInForce(orgId, day);
+  }
+  async issuedPolicies(orgId: string) {
+    return [...await this.durable.issuedPolicies(orgId), ...await this.overlay.issuedPolicies(orgId)].sort(newestIssuedFirst);
   }
   async declinedUntil(canonicalDomain: string) {
     const ends = (await Promise.all([this.durable.declinedUntil(canonicalDomain), this.overlay.declinedUntil(canonicalDomain)]))

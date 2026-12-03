@@ -1,17 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { AssessmentView, Policy, PolicyCheckoutResponse, PolicyConflictResponse, isUnderwritingResult, type AnswerValue } from '@arca/contracts';
+import { z } from 'zod';
+import { AssessmentView, Policy, PolicyCheckoutResponse, PolicyConflictResponse, PolicyView, isUnderwritingResult, type AnswerValue } from '@arca/contracts';
 import { underwriting } from '@arca/questions';
 import { fixtureResult } from '../../../../packages/contracts/tests/fixture.js';
 import { issueSessionToken } from '../../src/auth/session-token.js';
 import { assessmentRoutes } from '../../src/assessment/routes.js';
 import { InMemoryAssessmentRepository } from '../../src/assessment/repository.js';
-import { AssessmentService, PolicyExists } from '../../src/assessment/service.js';
+import { AssessmentService, PolicyExists, toPolicy } from '../../src/assessment/service.js';
 import { InMemoryRepository } from '../../src/repositories/in-memory.js';
 import type { ScanRecord } from '../../src/repositories/types.js';
 import { MockAppAuth } from '../../src/webapp/auth.js';
 import { MockBillingProvider } from '../../src/webapp/billing.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
+import { webappRoutes } from '../../src/webapp/routes.js';
 import { composeWebapp } from '../../src/webapp/services.js';
 
 // Buying a policy (Prompt 21) on the simulated payment provider: POST /policy opens a payment and never issues; the policy is
@@ -299,5 +301,90 @@ describe('POST and GET /assessment/:id/policy', () => {
     expect((await call('POST', { limitAmount: 1_000_000, paymentOption: 'weekly' })).status).toBe(400);
     expect((await call('POST', { limitAmount: 1_000_000, paymentOption: 'annual', totalAmount: 1 })).status).toBe(400);
     expect((await call('POST', { limitAmount: 1_000_000, paymentOption: 'annual' }, 'Bearer nope')).status).toBe(401);
+  });
+});
+
+describe('GET /orgs/:id/policies', () => {
+  async function app() {
+    const s = setup();
+    const auth = new MockAppAuth(SECRET);
+    const routes = webappRoutes({ services: s.webapp, auth });
+    const login = async (email = EMAIL) => (await auth.issue(email)).token;
+    const list = async (orgId: string, token: string) => {
+      const reply = await routes.request(`/orgs/${orgId}/policies`, { headers: { Authorization: `Bearer ${token}` } });
+      return { status: reply.status, body: await reply.json() };
+    };
+    /** Buys the assessment's policy and pays it. */
+    const buy = async (id: string, limitAmount = 1_000_000, paymentOption: 'annual' | 'monthly' = 'annual') => {
+      const { checkoutUrl } = await s.service.checkoutPolicy(id, { limitAmount, paymentOption }, EMAIL);
+      await s.pay(s.sessionOf(checkoutUrl));
+    };
+    return { s, list, login, buy };
+  }
+
+  it('answers an empty list, not an error, to an organization with no policy, and to one whose checkout was abandoned', async () => {
+    const { s, list, login } = await app();
+    const { id, token } = await s.completed();
+    const org = await s.preCheckout(token);
+    expect(await list(org.id, await login())).toEqual({ status: 200, body: [] });
+    await s.service.checkoutPolicy(id, { limitAmount: 1_000_000, paymentOption: 'annual' }, EMAIL); // pending, never paid
+    expect(await list(org.id, await login())).toEqual({ status: 200, body: [] });
+  });
+
+  it('lists only issued policies, newest first, each with its terms and the insured firm', async () => {
+    const { s, list, login, buy } = await app();
+    const first = await s.completed('sc_first');
+    const org = await s.preCheckout(first.token);
+    await buy(first.id, 1_000_000, 'annual');
+    // A second assessment claimed into the same organization, bought a day later on the monthly plan.
+    s.advance(86_400_000);
+    const second = await s.completed('sc_second');
+    const { claimId } = await s.webapp.organizations.issueClaim(second.token);
+    await s.webapp.organizations.attachAnalysis((await new MockAppAuth(SECRET).issue(EMAIL)).user, org.id, claimId);
+    await buy(second.id, 2_000_000, 'monthly');
+    // A third, left pending: not a policy of the firm.
+    const third = await s.completed('sc_third');
+    await s.webapp.organizations.attachAnalysis((await new MockAppAuth(SECRET).issue(EMAIL)).user, org.id,
+      (await s.webapp.organizations.issueClaim(third.token)).claimId);
+    await s.service.checkoutPolicy(third.id, { limitAmount: 1_000_000, paymentOption: 'annual' }, EMAIL);
+
+    const { status, body } = await list(org.id, await login());
+    expect(status).toBe(200);
+    const policies = z.array(PolicyView).parse(body);
+    expect(policies.map(policy => [policy.assessmentId, policy.policyNumber, policy.paymentOption, policy.limitAmount])).toEqual([
+      [second.id, 'ARCA-FL-2026-000002', 'monthly', 2_000_000],
+      [first.id, 'ARCA-FL-2026-000001', 'annual', 1_000_000],
+    ]);
+    expect(policies.every(policy => policy.status === 'issued')).toBe(true);
+    expect(policies[0]).toMatchObject({ insured: { name: 'Smith Law', domain: 'smithlaw.com' }, installmentCount: 12,
+      effectiveFrom: '2026-12-03', effectiveTo: '2027-12-03' });
+    // The same terms the assessment's own endpoint answers: one shape of a policy.
+    const { insured: _insured, ...terms } = policies[1]!;
+    expect(terms).toEqual(toPolicy((await s.assessments.policy(first.id))!));
+  });
+
+  it('never shows one organization another’s policies', async () => {
+    const { s, list, login, buy } = await app();
+    const a = await s.completed('sc_a');
+    const orgA = await s.preCheckout(a.token);
+    await buy(a.id);
+    const b = await s.completed('sc_b');
+    const orgB = await s.preCheckout(b.token);
+    expect((await list(orgA.id, await login())).body).toHaveLength(1);
+    expect(await list(orgB.id, await login())).toEqual({ status: 200, body: [] });
+    // Someone outside the organization learns nothing, not even that it exists.
+    expect((await list(orgA.id, await login('stranger@elsewhere.example'))).status).toBe(404);
+    // Without the organization's session (here, the scan's token) there is no answer at all.
+    expect((await list(orgA.id, a.token)).status).toBe(401);
+  });
+
+  it('still lists a policy once it is no longer in force', async () => {
+    const { s, list, login, buy } = await app();
+    const { id, token } = await s.completed();
+    const org = await s.preCheckout(token);
+    await buy(id);
+    s.advance(400 * 86_400_000);
+    const { status, body } = await list(org.id, await login());
+    expect([status, body.length]).toEqual([200, 1]);
   });
 });

@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { ATTORNEY_COUNT_MAX, ATTORNEY_COUNT_MIN, US_STATES, attorneyRangeOf, type ActivityEventView, type ActivityPage,
+import { ATTORNEY_COUNT_MAX, PolicyView, ATTORNEY_COUNT_MIN, US_STATES, attorneyRangeOf, type ActivityEventView, type ActivityPage,
   type AnalysisView, type ClaimPrefill, type ClaimResponse, type CreateOrgWithProfileRequest,
   type DeletionRequestView, type OrgProfileInput, type OrgView, type Role } from '@arca/contracts';
 import { underwriting } from '@arca/questions';
 import type { AssessmentRecord, AssessmentRepository } from '../assessment/repository.js';
+import { toPolicy } from '../assessment/service.js';
 import { verifySessionToken } from '../auth/session-token.js';
 import type { ScanRecord, ScanRepository } from '../repositories/types.js';
 import { actorKindOf, changeOf, type AuditNames } from './audit-names.js';
@@ -66,7 +67,7 @@ export type OrganizationDeps = {
   auditLog: Pick<AuditLog, 'listAudit'>;
   auditNames: AuditNames;
   scans: Pick<ScanRepository, 'get'>;
-  assessments: Pick<AssessmentRepository, 'getByScan'>;
+  assessments: Pick<AssessmentRepository, 'getByScan' | 'issuedPolicies'>;
   sessionSecret: string;
   /** False for a scan that lives only in memory (an injected fault, DN-09 §5.5): it can never be claimed. */
   isDurableScan?: (scanId: string) => boolean;
@@ -155,6 +156,21 @@ export class OrganizationService {
       // Straight from the scan store, by membership: claimed results outlive the 24 h scan session (DN-10 §4.2).
       const scan = await this.deps.scans.get(analysis.scan_id);
       if (scan && isFinished(scan)) views.push(await this.analysisView(analysis, scan));
+    }
+    return views;
+  }
+
+  /**
+   * The organization's issued policies, the most recent first: those whose assessment's scan this organization claimed. A pending one
+   * is an abandoned payment, not a policy, and never shows. `org` is the record `authorize` returned.
+   */
+  async listPolicies(org: Pick<OrganizationRecord, 'id' | 'name' | 'domain'>): Promise<PolicyView[]> {
+    const claimed = new Set((await this.deps.analyses.listAnalyses(org.id)).map(analysis => analysis.scan_id));
+    const views: PolicyView[] = [];
+    for (const policy of await this.deps.assessments.issuedPolicies(org.id)) {
+      if (!claimed.has(policy.scan_id)) continue;
+      const scan = await this.deps.scans.get(policy.scan_id);
+      views.push(PolicyView.parse({ ...toPolicy(policy), insured: { name: org.name, domain: scan?.canonical_domain ?? org.domain } }));
     }
     return views;
   }

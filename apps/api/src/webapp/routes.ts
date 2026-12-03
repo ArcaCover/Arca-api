@@ -113,6 +113,11 @@ export function webappRoutes(deps: { services: WebappServices; auth: AppAuth; cl
   }));
   app.post('/orgs/:id/analyses', signedIn(async (c, me) =>
     c.json(await services.organizations.attachAnalysis(me, param(c, 'id'), (await body(c, AttachAnalysisRequest)).claimId), 201)));
+  // A firm sees the policies it bought whether or not its access is active today: an expired policy is still its document.
+  app.get('/orgs/:id/policies', signedIn(async (c, me) => {
+    const { org } = await services.access.authorize(me, param(c, 'id'), 'org.read', { payment: false });
+    return c.json(await services.organizations.listPolicies(org));
+  }));
   app.get('/orgs/:id/members', signedIn(async (c, me) => {
     const { org } = await services.access.authorize(me, param(c, 'id'), 'org.read', { payment: true });
     return c.json(await services.memberships.listMembers(org.id));
