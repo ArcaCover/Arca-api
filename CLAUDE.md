@@ -142,6 +142,11 @@ Cada assessment congela su config en `bank_snapshot`. **Todo cálculo posterior 
 - Migración: `supabase/migrations/20261203000000_policies.sql` (RPCs `open_pending_policy`, `set_policy_checkout`,
   `issue_paid_policy`, `policy_in_force`)
 
+**Pólizas en la webapp:** `GET /orgs/:id/policies` (sesión de la organización, `org.read`, sin exigir acceso pagado: una
+póliza vencida sigue siendo del cliente) devuelve `PolicyView[]`: el `Policy` de `layer2.ts` extendido con `insured`
+(nombre de la organización y dominio del scan). Solo `issued`, la emitida más reciente primero; sin pólizas, `[]`. Una
+sola definición de la forma: `PolicyView = Policy.extend(...)`, nunca una copia.
+
 **Acceso a Capa 3:** una organización tiene acceso si tiene suscripción activa **o** una póliza con `status = 'issued'`
 vigente hoy (día de America/New_York, `effective_from <= hoy < effective_to`). `OrgAccess.paidAccess`. No se activa una
 suscripción falsa por comprar póliza: `billing_status` no se toca.

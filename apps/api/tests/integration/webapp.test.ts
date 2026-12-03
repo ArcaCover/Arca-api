@@ -179,6 +179,7 @@ const orgRoutes = ({ orgId, memberId, invitationId, actionKey }: OrgIds): Array<
   ['GET', `/orgs/${orgId}/analyses`],
   ['POST', `/orgs/${orgId}/analyses`, { claimId: 'not-a-real-claim' }],
   ['GET', `/orgs/${orgId}/members`],
+  ['GET', `/orgs/${orgId}/policies`],
   ['POST', `/orgs/${orgId}/invitations`, { email: 'newcomer@elsewhere.example', role: 'viewer' }],
   ['DELETE', `/orgs/${orgId}/invitations/${invitationId}`],
   ['PATCH', `/orgs/${orgId}/members/${memberId}`, { role: 'viewer' }],
@@ -375,10 +376,11 @@ describe('the webapp API in mock', () => {
     const s = await mockApp();
     const { owner, org } = await s.ownedOrg(OWNER, { paid: false });
     // Paying is how an organization gets in, and asking for its deletion needs no payment either (DN-10 §4.4). Renaming it and
-    // reading its activity need none (DN-11 D5, D6): the owner keeps their trail unpaid.
+    // reading its activity need none (DN-11 D5, D6): the owner keeps their trail unpaid. Nor does reading its policies: an expired
+    // policy is still the firm's document.
     const exempt = new Set([`GET /orgs/${org.id}`, `PATCH /orgs/${org.id}`, `GET /orgs/${org.id}/billing`, `POST /orgs/${org.id}/billing/checkout`,
       `POST /orgs/${org.id}/billing/portal`, `POST /orgs/${org.id}/billing/sync`, `POST /orgs/${org.id}/deletion-request`,
-      `GET /orgs/${org.id}/activity`]);
+      `GET /orgs/${org.id}/activity`, `GET /orgs/${org.id}/policies`]);
     // The return from a checkout reaches the session lookup: one that is not this organization's is not found, never a 402.
     const answers: Record<string, number> = { [`POST /orgs/${org.id}/billing/sync`]: 404 };
     const routes = orgRoutes({ orgId: org.id, memberId: owner.user.userId, invitationId: crypto.randomUUID(),
@@ -454,6 +456,7 @@ describe('the webapp API in mock', () => {
       // A member saves no analysis (DN-11 D2); the others get as far as the made-up claim.
       { name: 'add an analysis', method: 'POST', path: orgPath('/analyses'), body: { claimId: 'not-a-real-claim' }, expected: only(managers, 410) },
       { name: 'read the members', method: 'GET', path: orgPath('/members'), expected: everyone(200) },
+      { name: 'read the policies', method: 'GET', path: orgPath('/policies'), expected: everyone(200) },
       { name: 'invite', method: 'POST', path: orgPath('/invitations'), body: { email: 'newcomer@elsewhere.example', role: 'viewer' },
         expected: only(managers, 201) },
       { name: 'revoke an unknown invitation', method: 'DELETE', path: t => `/orgs/${t.orgId}/invitations/${crypto.randomUUID()}`,

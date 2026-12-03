@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Layer1Result } from './layer1.js';
-import { AssessmentResult, DomainKey } from './layer2.js';
+import { AssessmentResult, DomainKey, Policy } from './layer2.js';
 
 // The HTTP surface of the private webapp (DN-10, DN-11): organizations, members, billing, the action plan, the activity
 // and the platform admin.
@@ -82,6 +82,13 @@ export const AnalysisView = z.object({
   scanId: z.string().min(1), domain: z.string().min(1), scanStatus: z.enum(['COMPLETED', 'PARTIAL']), claimedAt: timestamp,
   layer1: Layer1Result, assessment: AssessmentResult.nullable(),
 }).strict();
+/**
+ * GET /orgs/:id/policies (0.7.0): a policy the organization bought, as the platform shows it. The terms are the assessment's `Policy`,
+ * the one definition of a policy's shape, plus the insured firm: the organization's name and the domain it was assessed under. Only
+ * issued policies are listed, so here `policyNumber`, `issuedAt`, `effectiveFrom` and `effectiveTo` always have a value.
+ */
+export const PolicyInsured = z.object({ name: z.string().min(1), domain: z.string().min(1).nullable() }).strict();
+export const PolicyView = Policy.extend({ insured: PolicyInsured }).strict();
 
 export const UrlResponse = z.object({ url: z.string().min(1) }).strict();
 export const DeletionRequestView = z.object({
@@ -324,6 +331,8 @@ export type MeResponse = z.infer<typeof MeResponse>;
 export type MemberView = z.infer<typeof MemberView>;
 export type InvitationView = z.infer<typeof InvitationView>;
 export type AnalysisView = z.infer<typeof AnalysisView>;
+export type PolicyInsured = z.infer<typeof PolicyInsured>;
+export type PolicyView = z.infer<typeof PolicyView>;
 export type ClaimResponse = z.infer<typeof ClaimResponse>;
 export type ClaimPrefill = z.infer<typeof ClaimPrefill>;
 export type UrlResponse = z.infer<typeof UrlResponse>;
