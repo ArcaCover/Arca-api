@@ -173,7 +173,7 @@ describe('claiming the funnel analysis', () => {
   it('the funnel claim creates an organization owned by the claimant', async () => {
     const s = await scene();
     const claim = ClaimResponse.parse(await s.service.organizations.issueClaim(await s.addScan('sc_1', { assessment: 'COMPLETED' })));
-    expect(claim).toEqual({ claimId: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), email: OWNER, expiresAt: iso(T0 + DAY) });
+    expect(claim).toEqual({ claimId: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), email: OWNER, expiresAt: iso(T0 + DAY), prefill: expect.any(Object) });
     // Only the hash of the claim id is stored.
     expect(await s.repository.getClaimTicket(claim.claimId)).toBeNull();
     expect(await s.repository.getClaimTicket(sha256(claim.claimId))).toMatchObject({ scan_id: 'sc_1', email: OWNER, used_at: null });

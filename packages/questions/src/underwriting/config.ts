@@ -97,6 +97,27 @@ export const UnderwritingConfig = z.object({
   route_human_effect: z.record(z.string(), z.enum(['schedule', 'summary'])),
   conditions: z.object({ max: z.number().int().positive(), due_days: z.number().int().positive() }).strict(),
   decline_reassess_days: z.number().int().positive(),
+
+  // --- Added in 1.3.0: how a quote is paid and what policy it issues. Optional, so 1.1.0 and 1.2.0 (and every assessment
+  // frozen with them) still parse; a config without them offers no payment options and issues no policy. ---
+  /** Business terms, the same in every environment. Pending the Insurance Advisor's validation, like the score weights. */
+  payment: z.object({
+    /** Discount for paying the year in full: the annual plan costs annualPremium × (1 − this). */
+    annual_discount_pct: z.number().min(0).max(0.5),
+    /** Instalments of the monthly plan. */
+    installment_count: z.number().int().min(1),
+    /** Surcharge for paying in instalments: the monthly plan costs annualPremium × (1 + this) in total. */
+    installment_surcharge_pct: z.number().min(0),
+    /** A policy runs from its effective date for this many days. */
+    policy_term_days: z.number().int().positive(),
+  }).strict().optional(),
+  policy: z.object({
+    /**
+     * The state segment of the policy number, ARCA-{state}-{YYYY}-{NNNNNN}. A constant while Arca writes Florida only; once it
+     * writes in more states, the segment comes from the policy's own jurisdiction instead, never from Layer 1 (which can be null).
+     */
+    number_state: z.string().regex(/^[A-Z]{2}$/),
+  }).strict().optional(),
 }).strict().superRefine((config, ctx) => {
   // The structural half of the founder's validator: what a TypeScript type cannot say. The full report, with the budget per
   // profile, the ceiling and the floor, is validateConfig() in validate.ts.
@@ -117,6 +138,7 @@ export const UnderwritingConfig = z.object({
   }
   for (const key of new Set(Object.values(config.area_keys))) if (!(key in config.pricing.area_factors)) issue(`area_keys maps to an unpriced area: ${key}`);
   if (!(String(config.pricing.default_limit) in config.pricing.limit_factors)) issue('default_limit has no limit factor');
+  if ((config.payment === undefined) !== (config.policy === undefined)) issue('payment and policy come together: a config that prices payment plans must also number the policies it issues');
 });
 export type UnderwritingConfig = z.infer<typeof UnderwritingConfig>;
 
@@ -301,4 +323,16 @@ export const UNDERWRITING_CONFIG_1_2_0 = UnderwritingConfig.parse({
   questions: { ...UNDERWRITING_CONFIG_1_1_0.questions, B1: { category: null, module: 'exposure', type: 'number', min: 1, max: 500, options: [] } },
 });
 
-export const UNDERWRITING_CONFIG = UNDERWRITING_CONFIG_1_2_0;
+/**
+ * Config 1.3.0: 1.2.0 plus the payment plans and the policy number. Nothing of 1.2.0 changes. The payment terms are pending
+ * the Insurance Advisor's validation: changing them is a new config version, never an edit of this one.
+ */
+export const UNDERWRITING_CONFIG_1_3_0 = UnderwritingConfig.parse({
+  ...structuredClone(UNDERWRITING_CONFIG_1_2_0),
+  _comment: 'Arca Capa 2 underwriting configuration. 1.3.0 = 1.2.0 plus the payment plans of a quote and the policy number.',
+  config_version: '1.3.0',
+  payment: { annual_discount_pct: 0.10, installment_count: 12, installment_surcharge_pct: 0, policy_term_days: 365 },
+  policy: { number_state: 'FL' },
+});
+
+export const UNDERWRITING_CONFIG = UNDERWRITING_CONFIG_1_3_0;

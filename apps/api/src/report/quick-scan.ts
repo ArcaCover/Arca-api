@@ -139,7 +139,7 @@ export function renderQuickScanHtml(result: Layer1Result, status: 'COMPLETED' | 
   <ul class="sources">${(['website', 'bar', 'avvo'] as const).map(name => `<li>${escape(sourceLine(name, result.sources[name]))}</li>`).join('')}</ul>
 
   <footer>This pre-score is based only on public information observed on ${escape(date)}: the firm's website, the Florida Bar
-  directory and Avvo. It is not an offer of insurance, a quote or an underwriting decision. A full assessment adds what public
-  sources cannot show, such as how the firm reviews AI-assisted work. Scan ${escape(result.scanId)}.</footer>
+  directory and Avvo. A full assessment adds what public sources cannot show, such as how the firm reviews AI-assisted work.
+  Scan ${escape(result.scanId)}.</footer>
 </body></html>`;
 }

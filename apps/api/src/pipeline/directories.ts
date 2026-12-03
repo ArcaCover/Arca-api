@@ -69,19 +69,39 @@ export function parseDisciplineSummary(summary: string): NonNullable<Attorney['d
       date: dates.length === 1 ? dates[0]! : null, description };
   });
 }
+/**
+ * The values of the Bar's `disciplineHistory10Year` that state no discipline, compared trimmed, in any case and without a final
+ * period. Only values seen in real answers are listed (the Florida Bar actor answers "None" for a lawyer with no history, as on
+ * bar 329193); a new one is added here when it is seen, never guessed. Anything not listed, and not a sanction, stays unknown.
+ */
+export const BAR_NO_DISCIPLINE_VALUES: ReadonlySet<string> = new Set(['none']);
+const SANCTION = /\b(disbar(?:ment|red)|suspen(?:sion|ded)|public reprimand|admonish(?:ment|ed)|disciplinary action|sanction)\b/i;
+/**
+ * What the Bar's ten-year discipline field says, in three states:
+ * - `false`: the Bar answered and states no discipline. It means "no discipline in the Bar's ten-year window", not a lifelong
+ *   clean record (DN-01, revised 2026-12-03): Layer 1 is a pre-score, and Layer 2 asks the firm directly about its licences.
+ * - `true`: the Bar answered with a sanction.
+ * - `null`: unknown. The field is missing or empty, says it is unknown, or holds a text that is neither (never read as clean).
+ * A Bar lookup that failed never reaches here: its attorney is null, which scores as unknown too.
+ */
+export function barDisciplineHistory(value: unknown): boolean | null {
+  const history = text(value);
+  if (history === null) return null;
+  if (BAR_NO_DISCIPLINE_VALUES.has(history.toLowerCase().replace(/\.$/, '').trim())) return false;
+  return SANCTION.test(history) && !/^(none|no\b|unknown|not available|n\/a)/i.test(history) ? true : null;
+}
 export function parseBar(raw: unknown): Attorney | null {
   const row = record.parse(raw), name = text(row.name);
   if (row.error || !name) return null;
   const history = text(row.disciplineHistory10Year);
-  // A ten-year 'None' does not establish a lifelong clean record.
-  const positiveHistory = history !== null && /\b(disbar(?:ment|red)|suspen(?:sion|ded)|public reprimand|admonish(?:ment|ed)|disciplinary action|sanction)\b/i.test(history)
-    && !/^(none|no\b|unknown|not available|n\/a)/i.test(history);
-  const actions: Attorney['disciplinaryActions'] = positiveHistory ? parseDisciplineSummary(history!) : null;
+  const disciplined = barDisciplineHistory(history);
+  // A sanction keeps its summary; "no discipline" is a known empty list; unknown stays null.
+  const actions: Attorney['disciplinaryActions'] = disciplined === true ? parseDisciplineSummary(history!) : disciplined === false ? [] : null;
   const pending = text(row.pendingDisciplineCases);
   // Pending cases are not silently classified as confirmed active regulatory investigations.
   return Attorney.parse({ ...unknownAttorney(name), city: text(row.physicalCity) ?? text(row.mailCity), county: text(row.county),
     firmName: text(row.firm), barNumber: text(row.barNumber), barStatus: barStatus(row.status),
-    admissionDate: admission(row.admittedDate), hasDisciplinaryHistory: positiveHistory ? true : null,
+    admissionDate: admission(row.admittedDate), hasDisciplinaryHistory: disciplined,
     disciplinaryActions: actions, activeInvestigation: pending && /^no active regulatory investigation\b/i.test(pending) ? false :
       pending && /^active regulatory investigation\b/i.test(pending) ? true : null,
     practiceAreas: strings(row.practiceAreas), phone: availableText(row.officePhone),

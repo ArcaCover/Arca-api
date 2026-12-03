@@ -1,6 +1,6 @@
 import { extendZodWithOpenApi, OpenAPIRegistry, OpenApiGeneratorV31 } from '@asteasolutions/zod-to-openapi';
 import { z } from 'zod';
-import { CachedScanResponse, StartedScanResponse, PollResponse, ScanRequest, StartedAssessmentResponse, AssessmentView, AssessmentResult, SaveAnswerRequest, CompleteRequest, AssessmentError } from '@arca/contracts';
+import { CachedScanResponse, ScanErrorResponse, StartedScanResponse, PollResponse, ScanRequest, StartedAssessmentResponse, AssessmentView, AssessmentResult, SaveAnswerRequest, CompleteRequest, AssessmentError, IssuePolicyRequest, Policy, PolicyCheckoutResponse, PolicyConflictResponse } from '@arca/contracts';
 extendZodWithOpenApi(z);
 export function buildOpenApiDocument() {
   const registry = new OpenAPIRegistry();
@@ -64,6 +64,7 @@ export function buildOpenApiDocument() {
           result: { ...result, meta: { ...result.meta, cached: true } } } },
       }) },
       400: { description: 'Invalid email or missing domain (invalid_request), a domain that belongs to an email provider (personal_email_domain), or an unresolvable domain (invalid_domain)', content: json(error, invalid) },
+      409: { description: 'The domain has a declined assessment whose reassessment window is still open (reassessment_locked); availableFrom is the first day it can be scanned again', content: json(ScanErrorResponse) },
       429: { description: '10 requests per IP/hour or 3 per email/hour exceeded', content: json(error, {
         rateLimited: { summary: 'Rate limit exceeded', value: { error: 'rate_limited', message: 'Scan request limit exceeded' } },
       }), headers: { 'Retry-After': { schema: { type: 'integer' }, description: 'Seconds until retry' } } },
@@ -126,8 +127,22 @@ export function buildOpenApiDocument() {
     security: [{ sessionToken: [] }], request: { params: assessmentParams },
     responses: { ...assessmentErrors,
       200: { description: 'The report', content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } } },
-      409: { description: 'The assessment is not completed yet, so there is no report (incomplete)', content: json(AssessmentError) },
+      409: { description: 'The assessment is not completed yet (incomplete), or it was declined, which has no report (conflict)', content: json(AssessmentError) },
       503: { description: 'The report could not be rendered, or rendering is not configured on this server (report_unavailable)', content: json(error) } } });
+  registry.registerPath({ method: 'post', path: '/assessment/{assessmentId}/policy', summary: 'Open the payment of a quote\'s policy',
+    description: 'Prompt 21. The firm names a limit of the quote and a payment plan; every amount is recomputed from the config frozen in the assessment, never taken from the request. Needs the pre-checkout first: the organization that claimed the scan pays. Creates (or reuses) the pending policy, with no number, and a Checkout Session: annual is a one-time payment, monthly a subscription of the regular instalment with the rounding remainder on the first invoice. The policy is issued, with its number from a database sequence, only when the payment is confirmed (Stripe webhook, or GET below). Off where BINDING_ENABLED is false.',
+    security: [{ sessionToken: [] }], request: { params: assessmentParams, body: { required: true, content: json(IssuePolicyRequest) } },
+    responses: { ...assessmentErrors,
+      201: { description: 'The pending policy was created now, with its checkout', content: json(PolicyCheckoutResponse) },
+      200: { description: 'The same request again: the open checkout of the pending policy (or a new one on the same record once it expired, or after other terms), or the issued policy with checkoutUrl null', content: json(PolicyCheckoutResponse) },
+      400: { description: 'The quote offers no such limit, or the plan is not annual or monthly (invalid_request)', content: json(AssessmentError) },
+      409: { description: 'Not completed (incomplete); not a quote, a quote without payment terms, binding off or no payment provider (conflict); no pre-checkout yet (pre_checkout_required); or already issued with another limit or plan (policy_exists, with that policy)',
+        content: json(z.union([AssessmentError, PolicyConflictResponse])) } } });
+  registry.registerPath({ method: 'get', path: '/assessment/{assessmentId}/policy', summary: 'Read the policy of an assessment',
+    description: 'Pending or issued. A pending policy whose checkout the provider already reports paid is issued here, before the webhook arrives: the confirmation page polls this.',
+    security: [{ sessionToken: [] }], request: { params: assessmentParams },
+    responses: { ...assessmentErrors, 200: { description: 'The policy', content: json(Policy) },
+      404: { description: 'No such assessment, or it has no policy (not_found)', content: json(AssessmentError) } } });
   return new OpenApiGeneratorV31(registry.definitions).generateDocument({ openapi: '3.1.0',
     info: { title: 'ARCA Layer 1 + Layer 2 API', version: '2.0.0', description: 'Domain evidence scoring. Unknown fields remain null while unavailable scoring rules contribute zero points. Tier and decision are separate.' } });
 }

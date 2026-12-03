@@ -10,6 +10,8 @@ export type OrgAccessDeps = {
   admins: Pick<PlatformAdminsRepository, 'isPlatformAdmin'>;
   /** Writes the acting user's profile, so ARCA's own audit can name a platform admin (DN-11 §4.5). */
   ensureProfile: (user: AppUser) => Promise<void>;
+  /** Whether the organization holds a policy in force today (Prompt 21); absent, no policy ever lets an organization in. */
+  policyInForce?: (orgId: string) => Promise<boolean>;
 };
 
 /**
@@ -32,8 +34,23 @@ export class OrgAccess {
     if (!membership || !org) throw fail('not_found', 'Organization not found');
     if (org.deleted_at !== null) throw fail('gone', 'This organization was deleted');
     if (permission && !can(membership.role, permission)) throw fail('forbidden', 'Your role does not allow this');
-    if (opts.payment && !hasPaidAccess(org.billing_status)) throw fail('payment_required', 'This organization has no active subscription');
+    if (opts.payment && !(await this.paidAccess(org))) throw fail('payment_required', 'This organization has no active subscription');
     return { org, role: membership.role };
+  }
+
+  /**
+   * Whether the organization is in the platform: a paid subscription (DN-13 §6.6), or a policy in force today, bought from its quote
+   * (Prompt 21: buying the policy gives access to the platform for as long as it runs). The subscription is checked first, so an
+   * organization that pays for the platform never reads its policies.
+   */
+  async paidAccess(org: Pick<OrganizationRecord, 'id' | 'billing_status'>): Promise<boolean> {
+    if (hasPaidAccess(org.billing_status) || !this.deps.policyInForce) return hasPaidAccess(org.billing_status);
+    // Policies that cannot be read (the migration not applied yet, the store briefly away) let no one in, and break nothing else:
+    // the organization reads as unpaid, as it would without a policy, and the log line says it happened.
+    return this.deps.policyInForce(org.id).catch((error: unknown) => {
+      console.error('[access] policies unavailable, read as no policy in force', org.id, error instanceof Error ? error.message : 'Unknown error');
+      return false;
+    });
   }
 
   /** Also keeps the admin's profile, so ARCA's own audit can name who acted (DN-11 §4.5). */

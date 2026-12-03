@@ -1123,7 +1123,7 @@ describe('live-debug: real scans, a simulated webapp held in memory', () => {
 
     // The claim, the organization, the payment and the plan wrote nothing where the scans live.
     expect([...new Set(s.scans.calls)]).toEqual(['get']);
-    expect([...new Set(s.assessments.calls)]).toEqual(['getByScan']);
+    expect([...new Set(s.assessments.calls)]).toEqual(['getByScan', 'policyInForce']);
     // A scan is claimed once, and that rule lives in the webapp's memory too.
     expect(await s.call('POST', '/claims', { body: { scanToken: started.sessionToken } })).toEqual(failure(409, 'conflict'));
     expect(s.network).not.toHaveBeenCalled();

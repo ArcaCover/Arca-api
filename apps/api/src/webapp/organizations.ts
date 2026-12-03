@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { attorneyRangeOf, hasPaidAccess, type ActivityEventView, type ActivityPage, type AnalysisView, type ClaimResponse, type CreateOrgWithProfileRequest,
+import { ATTORNEY_COUNT_MAX, ATTORNEY_COUNT_MIN, US_STATES, attorneyRangeOf, type ActivityEventView, type ActivityPage,
+  type AnalysisView, type ClaimPrefill, type ClaimResponse, type CreateOrgWithProfileRequest,
   type DeletionRequestView, type OrgProfileInput, type OrgView, type Role } from '@arca/contracts';
 import { underwriting } from '@arca/questions';
-import type { AssessmentRepository } from '../assessment/repository.js';
+import type { AssessmentRecord, AssessmentRepository } from '../assessment/repository.js';
 import { verifySessionToken } from '../auth/session-token.js';
 import type { ScanRecord, ScanRepository } from '../repositories/types.js';
 import { actorKindOf, changeOf, type AuditNames } from './audit-names.js';
@@ -16,6 +17,34 @@ import type { AnalysesRepository, AuditLog, AuditRecord, ClaimTicketsRepository,
   OrgAnalysisRecord, OrganizationRecord, OrganizationsRepository, OrgProfileRecord } from './types.js';
 
 const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The attorney count the quote was priced on: the firm's answer to B1 in its completed bank 4.0 assessment. Null without a
+ * completed assessment, or for one whose config did not ask B1 (before 1.2.0).
+ */
+export function pricedAttorneyCount(assessment: AssessmentRecord | null): number | null {
+  if (!assessment || assessment.status !== 'COMPLETED') return null;
+  const answer = assessment.answers.B1;
+  return answer?.kind === 'number' && Number.isInteger(answer.value) ? answer.value : null;
+}
+const withinBounds = (count: number | null) => count !== null && Number.isInteger(count) && count >= ATTORNEY_COUNT_MIN && count <= ATTORNEY_COUNT_MAX
+  ? count : null;
+const usStateOf = (state: string | null) => (US_STATES as readonly string[]).includes(state ?? '') ? state as ClaimPrefill['state'] : null;
+
+/** What the pre-checkout fills in from the scan's Layer 1 result and, once completed, the assessment (0.7.0). Unknown is null. */
+export function claimPrefill(scan: FinishedScan, assessment: AssessmentRecord | null): ClaimPrefill {
+  const { identity, multipliers, signals } = scan.result;
+  const priced = withinBounds(pricedAttorneyCount(assessment));
+  // An estimate when the firm has not answered B1: the team the website shows, or else the attorneys the Bar matched.
+  const barMatched = signals.bar.attorneys?.filter(match => match.attorney !== null).length ?? 0;
+  const estimate = withinBounds(signals.website.W5_teamSize) ?? withinBounds(barMatched || null);
+  return {
+    firmName: identity?.firmName ?? null, addressStreet: identity?.addressStreet ?? null, city: identity?.city ?? null,
+    // multipliers.jurisdiction.state is set only when a Bar match certified the licence in that state.
+    state: usStateOf(multipliers.jurisdiction.state), phone: identity?.phone ?? null,
+    attorneyCount: priced ?? estimate, attorneyCountSource: priced !== null ? 'assessment' : estimate !== null ? 'estimate' : null,
+  };
+}
 
 /** The pre-checkout's profile as its row (DN-13 §19): written once, with the organization, by the person who creates it. */
 const profileRecord = (orgId: string, userId: string, profile: OrgProfileInput, at: string): OrgProfileRecord => ({ org_id: orgId,
@@ -64,7 +93,8 @@ export class OrganizationService {
     const ticket = { id_hash: sha256(claimId), scan_id: scan.scan_id, email: scan.email.toLowerCase(),
       expires_at: timestampIn(this.deps.clock, CLAIM_TTL_MS), used_at: null };
     await this.deps.claimTickets.createClaimTicket(ticket);
-    return { claimId, email: ticket.email, expiresAt: ticket.expires_at };
+    const assessment = await this.deps.assessments.getByScan(scan.scan_id);
+    return { claimId, email: ticket.email, expiresAt: ticket.expires_at, prefill: claimPrefill(scan, assessment) };
   }
 
   /**
@@ -72,7 +102,13 @@ export class OrganizationService {
    * together, or nothing is. The profile stays out of the audit row, which every owner and admin reads.
    */
   async createOrganization(user: AppUser, req: CreateOrgWithProfileRequest): Promise<OrgView> {
-    const { idHash, scan, assessmentId } = await this.redeemable(user, req.claimId);
+    const { idHash, scan, assessmentId, assessment } = await this.redeemable(user, req.claimId);
+    // The quote was priced on the firm's own attorney count (B1): another count is a new quote, not an edit of this form.
+    const priced = pricedAttorneyCount(assessment);
+    if (req.profile && priced !== null && (req.profile.attorneyCount !== undefined
+      ? req.profile.attorneyCount !== priced : req.profile.attorneyRange !== attorneyRangeOf(priced))) {
+      throw fail('invalid_request', `The attorney count must be ${priced}, the number the quote was priced on. A different number needs a new assessment.`);
+    }
     const at = this.timestamp();
     const org: OrganizationRecord = { id: randomUUID(), name: req.name, domain: scan.canonical_domain, billing_status: 'pending_payment',
       deleted_at: null, created_by: user.userId, created_at: at };
@@ -156,7 +192,7 @@ export class OrganizationService {
   /** The organization as a member of it sees it, with the role they hold. Shared with the services that answer with it. */
   async view(org: OrganizationRecord, role: Role): Promise<OrgView> {
     return { id: org.id, name: org.name, domain: org.domain, billingStatus: org.billing_status, role,
-      deletionPending: (await this.deps.deletions.getPendingDeletionRequest(org.id)) !== null, paidAccess: hasPaidAccess(org.billing_status) };
+      deletionPending: (await this.deps.deletions.getPendingDeletionRequest(org.id)) !== null, paidAccess: await this.deps.access.paidAccess(org) };
   }
 
   /** The email of a claim that `redeemable` would take, read and not spent; null for any claim it would refuse (POST /auth/enroll). */
@@ -179,7 +215,7 @@ export class OrganizationService {
     if (!scan) throw fail('gone', 'The claimed scan no longer exists');
     this.requireClaimable(scan);
     const assessment = await this.deps.assessments.getByScan(scan.scan_id);
-    return { idHash, scan, assessmentId: assessment?.id ?? null };
+    return { idHash, scan, assessmentId: assessment?.id ?? null, assessment };
   }
 
   private requireClaimable(scan: ScanRecord): asserts scan is FinishedScan {

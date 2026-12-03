@@ -201,7 +201,7 @@ describe('Assessment Report content', () => {
     return s.complete(await s.start(), answers);
   }
 
-  it('states the firm, the date, the combined score with its two parts, the six areas and the versions', async () => {
+  it('states the firm, the date, the combined score with its two parts and the six areas, and no internal version', async () => {
     const record = await completed();
     const { result } = record;
     const html = renderAssessmentHtml(record);
@@ -219,8 +219,9 @@ describe('Assessment Report content', () => {
       expect(html).toContain(`${domain.label.replace('&', '&amp;')}<small>${domain.weight}% weight</small>`);
       expect(html).toContain(`<div class="points">${domain.score} / 100</div>`);
     }
-    expect(html).toContain(`Question bank ${result.bankVersion}`);
-    expect(html).toContain(`Scoring model ${result.scoringVersion}`);
+    // Internal versions never print: the report names the assessment and the scan, not the bank or the scoring model.
+    expect(html).not.toContain(result.bankVersion);
+    expect(html).not.toContain(result.scoringVersion);
     expect(html).toContain(`Assessment ${record.id}`);
   });
 

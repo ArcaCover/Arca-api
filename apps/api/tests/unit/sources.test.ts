@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+import { disciplinaryEvidence, professionalStanding } from '@arca/scoring';
 import { unknownWebsite } from '@arca/contracts';
 import { ApifyDirectorySource, AVVO_ACTOR, BAR_ACTOR, AVVO_TECHNICAL_MAX_LAWYERS, BAR_TECHNICAL_MAX_LAWYERS,
-  AVVO_TARGETED_MAX_LAWYERS, BAR_TARGETED_MAX_LAWYERS, parseBar, parseAvvo,
+  AVVO_TARGETED_MAX_LAWYERS, BAR_TARGETED_MAX_LAWYERS, parseBar, parseAvvo, barDisciplineHistory,
   parseDisciplineSummary } from '../../src/pipeline/directories.js';
 import { ApifyClient, ApifyClientError, committedUsd } from '../../src/pipeline/apify-client.js';
 import { directoryDegradation } from '../../src/http/scan-cache.js';
@@ -14,11 +15,37 @@ import type OpenAI from 'openai';
 
 const query = { canonicalDomain: 'firm.com', names: ['Jane Smith'], firmName: 'Smith Law', city: 'Miami', state: 'FL' as const };
 describe('provider evidence boundaries', () => {
-  it('does not treat a ten-year clean summary as a lifetime clean record', () => {
-    const person = parseBar({ name: 'Jane Smith', status: 'Member in Good Standing', disciplineHistory10Year: 'None' });
+  it('reads the Bar\'s ten-year "None" as no discipline in that window (DN-01, revised): false, not unknown', () => {
+    // As the Florida Bar answered for bar 329193: "None", and no pending cases field.
+    const person = parseBar({ name: 'Oscar R. Rivera', barNumber: '329193', status: 'Member in Good Standing',
+      disciplineHistory10Year: 'None', pendingDisciplineCases: null });
     expect(person?.barStatus).toBe('active');
-    expect(person?.hasDisciplinaryHistory).toBeNull();
+    expect(person?.hasDisciplinaryHistory).toBe(false);
+    expect(person?.disciplinaryActions).toEqual([]);
     expect(person?.activeInvestigation).toBeNull();
+  });
+  it('gives a firm whose lawyers the Bar answers "None" for the clean-record points of B2', () => {
+    const matches = ['Oscar R. Rivera', 'Jane Smith'].map(name => ({ searchedName: name, matchConfidence: 'exact' as const, ambiguous: false,
+      attorney: parseBar({ name, status: 'Member in Good Standing', admittedDate: '01/02/2010', disciplineHistory10Year: 'None' }) }));
+    const evidence = disciplinaryEvidence(matches, null, '2026-12-03T00:00:00.000Z');
+    expect(evidence).toMatchObject({ cleanRecord: true, worstSeverity: 'none', penalty: 0 });
+    const standing = professionalStanding({ allActive: true, cleanRecord: evidence.cleanRecord, consistency: null, experience: null,
+      sanctionPenalty: evidence.penalty });
+    expect(standing.rules.find(rule => rule.id === 'B2_clean')?.points).toBe(10);
+    // Before the fix the same answer read as unknown: B2 earned nothing.
+    const unknown = disciplinaryEvidence(matches.map(match => ({ ...match, attorney: { ...match.attorney!, hasDisciplinaryHistory: null,
+      disciplinaryActions: null } })), null, '2026-12-03T00:00:00.000Z');
+    expect(unknown.cleanRecord).toBeNull();
+  });
+  it('maps the discipline field in three states, and only listed values to clean', () => {
+    for (const value of ['None', 'none', ' NONE ', 'None.']) expect(barDisciplineHistory(value), value).toBe(false);
+    for (const value of ['Suspension 08/01/2026', 'Public reprimand 2021-03-04', 'Disbarred', 'Disciplinary action on 05/05/2020'])
+      expect(barDisciplineHistory(value), value).toBe(true);
+    // Unknown: missing, empty, or a text that is neither a listed clean value nor a sanction. Never read as clean.
+    for (const value of [undefined, null, '', '   ', 'Unknown', 'Not available', 'N/A', 'No record found', 'See profile', 'Pending', 42])
+      expect(barDisciplineHistory(value), String(value)).toBeNull();
+    expect(parseBar({ name: 'Jane Smith' })?.hasDisciplinaryHistory).toBeNull();
+    expect(parseBar({ name: 'Jane Smith', disciplineHistory10Year: 'Unknown' })?.disciplinaryActions).toBeNull();
   });
   it('preserves ambiguous sanction dates and severities', () => {
     expect(parseDisciplineSummary('Suspension 08/01/2026')[0]).toMatchObject({ severity: 'suspension', date: '2026-08-01' });

@@ -23,7 +23,13 @@ const resultPoll = (status: 'COMPLETED' | 'PARTIAL') => z.object({
 }).strict();
 const failedPoll = z.object({ scanId: z.string(), status: z.literal('FAILED'), cached: z.boolean() }).strict();
 export const PollResponse = z.union([runningPoll, resultPoll('COMPLETED'), resultPoll('PARTIAL'), failedPoll]);
-export const ScanErrorResponse = z.object({ error: z.string(), message: z.string() }).strict();
+export const ScanErrorResponse = z.object({ error: z.string(), message: z.string(),
+  /**
+   * With `reassessment_locked` (409): the first day, in America/New_York, on which the domain can be scanned again, once the
+   * reassessment window of its declined assessment is over.
+   */
+  availableFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+}).strict();
 
 export type ScanRequest = z.infer<typeof ScanRequest>;
 export type StartedScanResponse = z.infer<typeof StartedScanResponse>;
