@@ -39,8 +39,7 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
 1. **Tag `contracts-v0.7.0-dev.2`** sobre el último commit del PR: `ClaimResponse.prefill` pasó a opcional después de
    publicar dev.1 (`d191c4a`, publicado y con tarball). El comando, con el SHA, está en la descripción del PR. Las sesiones de
    Claude Code no pueden crear tags.
-2. **Producción:** `npm run db:push` para `20261203000000_policies.sql` y `20261203000001_reassessment_window.sql` cuando el PR
-   llegue a `main`.
-3. **Demo en producción:** decidir si se pone `BINDING_ENABLED=true` en `deploy/production.env` (hoy `false`).
-4. **Correr `docs/queries/bar-discipline-variants.sql`** en Supabase "Arca-base" y pasar el resultado a la próxima sesión.
-5. **Decisiones de producto:** pilot con Stripe test (opción b); qué hacer con un `bind_with_conditions` sin condiciones.
+2. **Producción:** `npm run db:push` para `20261203000000_policies.sql` y `20261203000001_reassessment_window.sql` **antes**
+   de que el PR llegue a `main`: producción ya tiene `BINDING_ENABLED=true` (demo de Lloyd's Lab) y la compra las necesita.
+3. **Correr `docs/queries/bar-discipline-variants.sql`** en Supabase "Arca-base" y pasar el resultado a la próxima sesión.
+4. **Decisiones de producto:** pilot con Stripe test (opción b); qué hacer con un `bind_with_conditions` sin condiciones.

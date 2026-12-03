@@ -159,7 +159,8 @@ Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
 - **Assessments con 1.1.0 o 1.2.0**: 409, sin opciones de pago ni póliza. Aplicarles 1.3.0 rompería el snapshot.
 - **Sin cobro**: no hay carrier. El paso de cobro irá entre la validación y la emisión; el resto no cambia.
 
-- **`BINDING_ENABLED`** (interruptor del despliegue, no del config): apagado en producción, encendido en pilot y, por
+- **`BINDING_ENABLED`** (interruptor del despliegue, no del config): apagado en producción al principio (encendido desde el
+  2026-12-03 para la demo de Lloyd's Lab, §8), encendido en pilot y, por
   defecto, en mock. Apagado, el motor deja fuera `paymentOptions`, `presented()` las quita también de resultados guardados
   con el interruptor encendido, y `POST /policy` responde 409. Detalle en `docs/deployment/ENVIRONMENTS.md`.
 - **Mock** emite con el repositorio en memoria y un contador determinista que `/__debug/reset` reinicia; el overlay de
@@ -173,7 +174,7 @@ Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
   "Arca-base". Pilot la aplica en su deploy (`deploy/pilot/db/migrate.sh`).
 - La webapp (`organizations.ts`) muestra el resultado guardado sin pasar por `presented()`: si `BINDING_ENABLED` se apagara
   después de haber cotizado con él encendido, la webapp seguiría mostrando esas `paymentOptions` (la emisión igual responde
-  409). Hoy no pasa: producción nunca lo ha tenido encendido.
+  409). Con producción encendida desde el 2026-12-03, aplica si algún día se vuelve a apagar.
 - El repo del back **no tiene `CLAUDE.md`**: opera sin una fuente de verdad equivalente a la del front, lo que explica
   desalineaciones vistas entre los dos repos. Pendiente, fuera de este cambio.
 
@@ -233,4 +234,5 @@ Corrige el §6: `POST /assessment/:id/policy` ya no emite. Abre el pago, y la p�
 
 - **Pilot no tiene Stripe real**: su webapp es simulada. Hacer la demo con tarjetas de test en pilot pide separar el
   proveedor de pagos de la webapp y cargar llaves de Stripe test y un endpoint de webhook de pilot (opción b, sin decidir).
-- **Producción** necesita las dos migraciones a mano (`npm run db:push`) y sigue con `BINDING_ENABLED=false`.
+- **Producción** necesita las dos migraciones a mano (`npm run db:push`). `BINDING_ENABLED=true` en producción desde el
+  2026-12-03 (decisión del CEO: la demo de Lloyd's Lab corre en arcacover.com; Stripe en modo test).

@@ -379,9 +379,9 @@ describe('BINDING_ENABLED', () => {
     expect(loadEnv({ ...base, ARCA_MODE: 'mock', BINDING_ENABLED: 'false' }).bindingEnabled).toBe(false);
     expect(() => loadEnv({ ...local, BINDING_ENABLED: 'yes' })).toThrow();
   });
-  it('is off in the production deployment and on in pilot', () => {
+  it('is on in the production deployment (the Lloyd\'s Lab demo runs there) and in pilot', () => {
     const value = (file: string) => /^BINDING_ENABLED=(.*)$/m.exec(readFileSync(new URL(`../../../../deploy/${file}`, import.meta.url), 'utf8'))?.[1];
-    expect(value('production.env')).toBe('false');
+    expect(value('production.env')).toBe('true');
     expect(value('pilot/pilot.env')).toBe('true');
   });
 });

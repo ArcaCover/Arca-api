@@ -32,13 +32,13 @@ MGA 100% digital de seguro de **AI Professional Malpractice** para firmas de abo
 
 ## 3. Las tres capas
 
-**Capa 1 — scan pasivo.** Email + dominio → website RAG (GPT-4o-mini) + Florida Bar + Avvo, vía Apify. Devuelve pre-score, perfil, confianza y flags. Sin preguntarle nada al usuario.
+**Capa 1 — scan pasivo.** Email + dominio → extracción agéntica del website por OpenAI (`gpt-6-luna`, `SIGNAL_LLM_MODEL`; varias rondas con citas literales de la página, `WEBSITE_EVIDENCE_PROVIDER=agentic`) + Florida Bar + Avvo, vía Apify. Devuelve pre-score, identidad de la firma, señales, multiplicadores, confianza y flags (el perfil P0–P4 es de Capa 2). Sin preguntarle nada al usuario.
 
 Scrapers confirmados:
-- Florida Bar: `scrapers_lat/florida-bar-lawyers-scraper`, busca por `firstName` + `lastNames`
+- Florida Bar: `scrapers_lat/florida-bar-lawyers-scraper`, busca por `firstName` + `lastNames` (nombre completo: una inicial sola no encuentra nada); una firma grande se busca por firma en cada ciudad de oficina de Florida (`firm` + `locations`)
 - Avvo: `scrapers_lat/avvo-lawyers-scraper`, busca por nombre + ciudad. **La ciudad necesita el estado con coma: `"Miami, FL"`**
 
-**Capa 2 — cuestionario.** Gate de 2 preguntas (G1 herramientas, G2 tareas autónomas) que clasifica en un perfil P0–P4. El perfil determina qué preguntas aplican. Tope duro de 10 preguntas. El agente solo conversa y devuelve IDs de opción; seleccionar, sumar y decidir es código.
+**Capa 2 — cuestionario.** Gate de 2 preguntas (G1 herramientas, G2 tareas autónomas) que clasifica en un perfil P0–P4. El perfil determina qué preguntas aplican. Tope duro de **11** preguntas desde la config 1.2.0 (10 puntuables más la B1, el número exacto de abogados, que no puntúa; la 1.1.0 tenía 10). Hoy es un formulario de botones, no un chat (DN-14 §2): el motor solo recibe IDs de opción, así que un chat futuro entraría por la misma puerta; seleccionar, sumar y decidir es código.
 
 **Capa 3 — plataforma.** Donde el cliente gestiona su póliza y vive el contrato. Se activa con la compra.
 
@@ -48,7 +48,7 @@ Tres categorías, no cuatro:
 
 | Categoría | Máximo |
 |---|---|
-| AI and Data Governance | 40 |
+| AI & Data Governance | 40 |
 | Professional Standing | 35 |
 | Firm Maturity | 25 |
 
@@ -78,12 +78,12 @@ Tres, sin campo `decision`: `quote`, `schedule` (sin ningún número de precio e
 | DB | Supabase "Arca-base" | Postgres local en el EC2 | — |
 | Migraciones | **a mano** (`npm run db:push`) | automáticas en cada deploy | — |
 | Stripe | real, modo test | simulado (`POST /__debug/billing/pay`) | simulado (grabación del mock) |
-| `BINDING_ENABLED` | **`false`** (`deploy/production.env`) | `true` (`deploy/pilot/pilot.env`) | mock: `true` por defecto |
+| `BINDING_ENABLED` | `true` (`deploy/production.env`) | `true` (`deploy/pilot/pilot.env`) | mock: `true` por defecto |
 | Deploy | `.github/workflows/deploy-api.yml`, push a `main` | `.github/workflows/deploy-pilot.yml`, push a `pilot` | Vercel, solo front |
 
-**La demo de Lloyd's Lab corre en producción (arcacover.com).** Hoy producción tiene `BINDING_ENABLED=false`, así que ahí no
-se puede comprar una póliza: para la demo hay que poner `BINDING_ENABLED=true` en `deploy/production.env` (y aplicar las
-migraciones de pólizas). Es una decisión, no está hecho.
+**La demo de Lloyd's Lab corre en producción (arcacover.com)**, así que ahí la compra de pólizas está encendida
+(`BINDING_ENABLED=true`, decisión del CEO del 2026-12-03). Stripe sigue en modo test: no se mueve dinero real. Requiere las
+migraciones de pólizas aplicadas en "Arca-base" antes del deploy.
 
 CI de PRs: `.github/workflows/ci.yml` (typecheck, ESLint, tests). Dev no tiene back: el front responde desde una grabación
 del mock (`npm run stack -- mock` aquí, `npm run demo:record` en Arca-front).
@@ -150,8 +150,8 @@ suscripción falsa por comprar póliza: `billing_status` no se toca.
 eso, `409 pre_checkout_required`. No se emite una póliza a un anónimo. `POST /claims` devuelve `prefill` con lo que ya
 sabemos del scan y la B1; `POST /orgs` rechaza un número de abogados distinto de la B1 con que se cotizó.
 
-**`BINDING_ENABLED`** — `false` en producción, `true` en pilot, `true` por defecto en mock (ver §4). En `false`, el motor no
-manda `paymentOptions` y `POST /assessment/:id/policy` responde `409`.
+**`BINDING_ENABLED`** — `true` en producción y en pilot, `true` por defecto en mock (ver §4). Sin definir, es `false` fuera
+de mock. En `false`, el motor no manda `paymentOptions` y `POST /assessment/:id/policy` responde `409`.
 
 **Ventana de reevaluación:** un `declined` bloquea el dominio en `POST /scan` (`409 reassessment_locked`, con
 `availableFrom`) durante los `reassessAfterDays` de su resultado. Migración `20261203000001_reassessment_window.sql`.

@@ -11,7 +11,7 @@ Decidido el 2026-11-25 y el 2026-11-27 (DN-14 §5). Hay una rama permanente por 
 | Datos | Supabase "Arca-base" | Postgres local en el EC2 | ninguno |
 | Cuentas y cobro | Supabase Auth y Stripe en test | simulados en memoria | simulados (grabación) |
 | Escaneos | reales | reales, con tope de Apify de 5 USD | grabados |
-| Emisión de pólizas (`BINDING_ENABLED`) | **apagada** (`false`) | encendida (`true`) | grabada desde mock (encendida por defecto) |
+| Emisión de pólizas (`BINDING_ENABLED`) | encendida (`true`, demo de Lloyd's Lab) | encendida (`true`) | grabada desde mock (encendida por defecto) |
 
 ## Pilot
 
@@ -85,7 +85,7 @@ La emisión (config 1.3.0) crea registros reales de póliza sin cobrar nada (no 
 | Dónde | Valor |
 |---|---|
 | `apps/api/src/config/env.ts` | Sin definir: `true` en `mock`, `false` en el resto. Solo acepta `true` o `false`. |
-| `deploy/production.env` | `BINDING_ENABLED=false` |
+| `deploy/production.env` | `BINDING_ENABLED=true` (decisión del CEO, 2026-12-03: la demo corre en arcacover.com) |
 | `deploy/pilot/pilot.env` | `BINDING_ENABLED=true` |
 
 Con `false`:
@@ -96,8 +96,8 @@ Con `false`:
   botón.
 - `GET /assessment/:id/policy` sigue leyendo las pólizas que existan.
 
-Encenderla en producción es una decisión de negocio (carrier y cobro), no un cambio de código. Además, la migración de
-`policies` tiene que estar aplicada a mano en "Arca-base" (`npm run db:push`).
+En producción está encendida para la demo, con Stripe en modo test. Las migraciones de pólizas tienen que estar aplicadas a
+mano en "Arca-base" (`npm run db:push`) antes del deploy.
 
 ### Cómo se paga una póliza en cada entorno (Prompt 21)
 
@@ -105,7 +105,7 @@ La póliza se emite solo con el pago confirmado, sobre el proveedor de pagos de 
 
 | Entorno | Pago | Emisión |
 |---|---|---|
-| Producción | Stripe (modo test), pero `BINDING_ENABLED=false` | No |
+| Producción | Stripe (modo test) | Sí |
 | Pilot | Simulado: `POST /__debug/billing/pay` | Sí |
 | Mock | Simulado: `POST /__debug/billing/pay` | Sí |
 
