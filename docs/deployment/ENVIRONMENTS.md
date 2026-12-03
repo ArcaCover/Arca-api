@@ -11,6 +11,7 @@ Decidido el 2026-11-25 y el 2026-11-27 (DN-14 §5). Hay una rama permanente por 
 | Datos | Supabase "Arca-base" | Postgres local en el EC2 | ninguno |
 | Cuentas y cobro | Supabase Auth y Stripe en test | simulados en memoria | simulados (grabación) |
 | Escaneos | reales | reales, con tope de Apify de 5 USD | grabados |
+| Emisión de pólizas (`BINDING_ENABLED`) | encendida (`true`, demo de Lloyd's Lab) | encendida (`true`) | grabada desde mock (encendida por defecto) |
 
 ## Pilot
 
@@ -75,6 +76,53 @@ Cuando el back cambia, se vuelve a grabar:
 
 1. En Arca-back, `npm run stack -- mock`.
 2. En Arca-front, `npm run demo:record`.
+
+## Emisión de pólizas: `BINDING_ENABLED`
+
+La emisión (config 1.3.0) crea registros reales de póliza sin cobrar nada (no hay carrier). Por eso es un interruptor del despliegue, como
+`WEBAPP_ENABLED`, y no un parámetro del config de underwriting: el config se congela en cada assessment, el interruptor no.
+
+| Dónde | Valor |
+|---|---|
+| `apps/api/src/config/env.ts` | Sin definir: `true` en `mock`, `false` en el resto. Solo acepta `true` o `false`. |
+| `deploy/production.env` | `BINDING_ENABLED=true` (decisión del CEO, 2026-12-03: la demo corre en arcacover.com) |
+| `deploy/pilot/pilot.env` | `BINDING_ENABLED=true` |
+
+Con `false`:
+
+- La cotización sale **sin `paymentOptions`** en `limits[]`. Lo demás (primas, límites, condiciones) no cambia. Un resultado
+  guardado mientras estaba encendida tampoco las muestra.
+- `POST /assessment/:id/policy` (que abre el pago de la póliza) responde `409 conflict`, aunque el front no muestre el
+  botón.
+- `GET /assessment/:id/policy` sigue leyendo las pólizas que existan.
+
+En producción está encendida para la demo, con Stripe en modo test. Las migraciones de pólizas tienen que estar aplicadas a
+mano en "Arca-base" (`npm run db:push`) antes del deploy.
+
+### Cómo se paga una póliza en cada entorno (Prompt 21)
+
+La póliza se emite solo con el pago confirmado, sobre el proveedor de pagos de la webapp:
+
+| Entorno | Pago | Emisión |
+|---|---|---|
+| Producción | Stripe (modo test) | Sí |
+| Pilot | Simulado: `POST /__debug/billing/pay` | Sí |
+| Mock | Simulado: `POST /__debug/billing/pay` | Sí |
+
+Antes de pagar hace falta el pre-checkout (claim, cuenta y organización); sin él, `409 pre_checkout_required`.
+
+### Grabar el demo con pólizas (mock)
+
+El grabador del front trabaja contra un back local en `mock` (exige `mock` y `/__debug/reset`). En mock:
+
+- `robust.arca.example` llega a una cotización con `paymentOptions` si se responde como una firma pequeña que usa IA para
+  trabajo legal con revisión (`apps/api/tests/integration/mock-binding.test.ts` lleva las respuestas).
+- El flujo es: cotización → pre-checkout (`POST /claims`, `POST /__debug/auth/login`, `POST /orgs`) →
+  `POST /assessment/:id/policy` (devuelve el `checkoutUrl` simulado) → `POST /__debug/billing/pay` con su `session` →
+  `GET /assessment/:id/policy`, ya `issued`. Misma validación, idempotencia y formato de número que con Supabase.
+- El número es determinista: el contador empieza en 1 y `/__debug/reset` lo reinicia, así que los mismos pasos dan
+  `ARCA-FL-{año}-000001`, `…000002`, etc. El año y las fechas de vigencia salen del reloj, así que una grabación
+  hecha en otro año (o, para las fechas, otro día) cambia esas partes.
 
 ## Contraseña de pilot y dev (front)
 

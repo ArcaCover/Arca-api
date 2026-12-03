@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { CompleteRequest, SaveAnswerRequest, StartedAssessmentResponse } from '@arca/contracts';
+import { CompleteRequest, IssuePolicyRequest, isUnderwritingResult, PolicyCheckoutResponse, PolicyConflictResponse, SaveAnswerRequest, StartedAssessmentResponse } from '@arca/contracts';
 import { verifySessionToken } from '../auth/session-token.js';
 import type { ScanRepository } from '../repositories/types.js';
 import type { AssessmentRepository } from './repository.js';
-import { AssessmentFailure, type AssessmentService } from './service.js';
+import { AssessmentFailure, PolicyExists, type AssessmentService } from './service.js';
 import { assessmentReportFilename, isCompleted, renderAssessmentHtml } from '../report/assessment.js';
 
 export function assessmentRoutes(deps: { scans: ScanRepository; repository: AssessmentRepository; service: AssessmentService; sessionSecret: string;
@@ -21,6 +21,9 @@ export function assessmentRoutes(deps: { scans: ScanRepository; repository: Asse
     if (error instanceof AssessmentFailure) {
       if (error.status === 429) c.header('Retry-After', '60');
       return c.json({ error: error.code, message: error.message }, error.status);
+    }
+    if (error instanceof PolicyExists) {
+      return c.json(PolicyConflictResponse.parse({ error: 'policy_exists', message: error.message, policy: error.policy }), 409);
     }
     console.error('[assessment] request failed', error.message);
     return c.json({ error: 'internal_error', message: 'Unable to save or load the assessment; try again' }, 500);
@@ -74,10 +77,26 @@ export function assessmentRoutes(deps: { scans: ScanRepository; repository: Asse
     return c.json(await deps.service.complete(c.req.param('assessmentId')));
   });
   app.get('/assessment/:assessmentId/result', async c => c.json(await deps.service.result(c.req.param('assessmentId'))));
+  // Opens the payment of a quote's policy (Prompt 21): 201 when the pending policy is created now, 200 for the same request again
+  // (its open session, or the issued policy with no session), 409 pre_checkout_required before the pre-checkout, 409 policy_exists
+  // when it was issued with another limit or plan. The policy is issued when the payment is confirmed, never here.
+  app.post('/assessment/:assessmentId/policy', async c => {
+    const body = IssuePolicyRequest.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'invalid_request', message: 'Provide limitAmount and a paymentOption of annual or monthly' }, 400);
+    // The payer is the person the scan belongs to: the email of its session, the one the pre-checkout's claim matched.
+    const session = await claims(c.req.header('Authorization'));
+    const { created, checkoutUrl, policy } = await deps.service.checkoutPolicy(c.req.param('assessmentId'), body.data, session!.email);
+    return c.json(PolicyCheckoutResponse.parse({ policyId: policy.policyId, status: policy.status, checkoutUrl, policy }), created ? 201 : 200);
+  });
+  app.get('/assessment/:assessmentId/policy', async c => c.json(await deps.service.policy(c.req.param('assessmentId'))));
   app.get('/assessment/:assessmentId/report.pdf', async c => {
     const record = await deps.service.get(c.req.param('assessmentId'));
     if (deps.reportFault?.(record.scan_id)) return c.json({ error: 'report_unavailable', message: 'Injected report failure' }, 503);
     if (!isCompleted(record)) throw new AssessmentFailure('incomplete', 'Complete the assessment before requesting its report');
+    // No report for a declined application: it would carry the score and tier the results screen no longer shows.
+    if (isUnderwritingResult(record.result) && record.result.outcome.type === 'declined') {
+      throw new AssessmentFailure('conflict', 'There is no report for this assessment');
+    }
     if (!deps.renderReport) return c.json({ error: 'report_unavailable', message: 'Report rendering is not configured' }, 503);
     const html = renderAssessmentHtml(record);
     // Answered here: this sub-app's error handler would blame saving or loading the assessment, which worked.

@@ -52,6 +52,9 @@ const EnvSchema = z.object({
   STRIPE_WEBHOOK_SECRET: z.preprocess(blankAsUnset, z.string().trim().optional()),
   // Lets production run on a test key, for a rehearsal on the host before the launch. It never lets a live key run elsewhere.
   STRIPE_ALLOW_TEST_MODE: z.preprocess(blankAsUnset, z.enum(['true', 'false']).default('false')),
+  // Whether this deployment issues policies (config 1.3.0). An operational switch, like WEBAPP_ENABLED: a policy is a real record
+  // and nothing is charged until a carrier backs it, so the public site keeps it off. Unset means on in mock, off elsewhere.
+  BINDING_ENABLED: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
   // How the back sends its own emails (invitations, DN-13 §4.6). memory keeps them in the process (the debug modes' default);
   // resend sends through Resend's API (production's, F11), ses through Amazon SES (the alternative, and production's default).
   EMAIL_PROVIDER: z.preprocess(blankAsUnset, z.enum(['memory', 'ses', 'resend']).optional()),
@@ -171,8 +174,9 @@ export function loadEnv(source = process.env) {
   if (env.APIFY_ACTIVE_RUN_TTL_MS < (env.APIFY_RUN_TIMEOUT_SECS + 60) * 1000) {
     throw new Error('APIFY_ACTIVE_RUN_TTL_MS must exceed the remote run timeout by at least 60 seconds');
   }
+  const bindingEnabled = env.BINDING_ENABLED === undefined ? mode === 'mock' : env.BINDING_ENABLED === 'true';
   return { ...env, ASSESSMENT_PLANNER: assessmentPlanner, mode, overridden, sourceMode, storageBackend, supabaseKey, corsOrigins,
-    apifySpendCeilingUsd, openAiMaxRequestsPerScan, webapp, stripeMode, emailProvider, emailFrom };
+    apifySpendCeilingUsd, openAiMaxRequestsPerScan, webapp, stripeMode, emailProvider, emailFrom, bindingEnabled };
 }
 
 export const DEFAULT_EMAIL_FROM = 'ARCA <no-reply@arcacover.com>';

@@ -1,4 +1,5 @@
 import type { UnderwritingConfig } from './config.js';
+import { roundDollars, splitInstallments } from './engine.js';
 
 /**
  * A TypeScript port of the founder's validate_capa2.py: the same invariants, the same budget, ceiling and floor, so the
@@ -16,6 +17,8 @@ export type ValidationReport = {
   budget: Record<Profile, { asked: number; dropped: number; knockoutsDropped: string[] }>;
   bestCase: Record<Profile, Record<'aidg' | 'ps' | 'fm', number>>;
   floor: Record<Profile, number>;
+  /** The plans on the minimum premium, as validate_capa2.py prints them; null without a payment block (1.1.0). */
+  payment: { monthly: { first: number; count: number; regular: number; total: number }; annual: number } | null;
 };
 
 /** The validator's selection: the engine's priority order and cap, with one stand-in practice-area question. */
@@ -115,5 +118,32 @@ export function validateConfig(config: UnderwritingConfig): ValidationReport {
   // Added for 1.1.0: what the engine reads beyond the founder's checks.
   for (const gate of ['G1', 'G2', 'F1']) if (!config.questions[gate]?.options.length) fail('gate-options', `${gate} has no options`);
   for (const id of config.questions.F1?.options.map(o => o.id) ?? []) if (id !== 'F1-unsure' && !config.f1_people[id]) fail('f1-people', `${id} has no people count`);
-  return { failures, warnings, budget, bestCase: best, floor };
+  // Added for 1.3.0: the payment plans and the policy number, with validate_capa2.py's invariant 11.
+  let payment: ValidationReport['payment'] = null;
+  const pay = config.payment;
+  if (!pay) warn('payment-missing', 'no payment block: quotes offer no payment plans and no policy can be issued');
+  else {
+    const { annual_discount_pct: discount, installment_count: count, installment_surcharge_pct: surcharge, policy_term_days: term } = pay;
+    const valid = { discount: discount >= 0 && discount <= 0.5, count: Number.isInteger(count) && count >= 1, surcharge: surcharge >= 0 };
+    if (!valid.discount) fail('payment-discount', `annual_discount_pct is ${discount}, expected between 0 and 0.5`);
+    if (!valid.count) fail('payment-installments', `installment_count is ${count}, expected a whole number of at least 1`);
+    if (!valid.surcharge) fail('payment-surcharge', `installment_surcharge_pct is ${surcharge}, expected 0 or more`);
+    if (!(Number.isInteger(term) && term > 0)) fail('payment-term', `policy_term_days is ${term}, expected a whole number above 0`);
+    if (valid.discount && valid.count && valid.surcharge) {
+      const minimum = config.pricing.minimum_premium;
+      // Every remainder 0…count−1 appears in this range, so it covers each way a split can come out.
+      for (let premium = Math.trunc(minimum); premium <= Math.trunc(minimum) + count; premium++) {
+        const total = roundDollars(premium * (1 + surcharge));
+        const { first, regular } = splitInstallments(total, count);
+        if (first + regular * (count - 1) !== total) { fail('payment-split', `premium ${premium}: instalments add up to ${first + regular * (count - 1)}, not ${total}`); break; }
+        if (regular < 1) { fail('payment-split', `premium ${premium}: a monthly total of ${total} in ${count} instalments leaves an instalment under $1`); break; }
+      }
+      const total = roundDollars(minimum * (1 + surcharge));
+      const { first, regular } = splitInstallments(total, count);
+      payment = { monthly: { first, count, regular, total }, annual: roundDollars(minimum * (1 - discount)) };
+    }
+  }
+  if (!config.payment !== !config.policy) fail('policy-number', 'payment and policy come together');
+  else if (config.policy && !/^[A-Z]{2}$/.test(config.policy.number_state)) fail('policy-number', `number_state is ${config.policy.number_state}, expected two capital letters`);
+  return { failures, warnings, budget, bestCase: best, floor, payment };
 }

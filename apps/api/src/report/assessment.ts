@@ -106,15 +106,15 @@ export function renderAssessmentHtml(record: CompletedAssessment) {
     escape(answerText(question, record.answers[question.id]))}<small>${escape(question.domainLabel)}${
     question.scored ? '' : ' · context only, not scored'}</small></div>`).join('')}
 
-  <footer>Built from the Quick Scan of ${escape(layer1.domain)} and the answers above. Question bank ${escape(result.bankVersion)} ·
-  Scoring model ${escape(result.scoringVersion)} · Assessment ${escape(result.assessmentId)} · Scan ${escape(result.scanId)}.</footer>
+  <footer>Built from the Quick Scan of ${escape(layer1.domain)} and the answers above. Assessment ${escape(result.assessmentId)} ·
+  Scan ${escape(result.scanId)}.</footer>
 </body></html>`;
 }
 
-// Bank 4.0 (DN-14): the report says what /assessment/results says. A quote prints its indicative premium per limit and its
-// conditions; a schedule or a decline prints no number at all (rules §13). The underwriter's audit and summary never print.
-export const PROVISIONAL_DISCLOSURE = 'The questions, the weights and the rates are provisional until a carrier sets them. ' +
-  'Any premium shown is an indicative estimate, not an offer of insurance.';
+// Bank 4.0 (DN-14): the report says what /assessment/results says, as a finished assessment report: the score, the categories,
+// the action plan and, for a quote, the premium per limit and its conditions. It is never a policy or a contract: no clauses,
+// no coverage terms. A schedule prints no number; a declined assessment has no report at all (the route answers 409). The
+// underwriter's audit and summary, and the internal bank and configuration versions, never print.
 const usd = (value: number) => '$' + value.toLocaleString('en-US');
 const limitLabel = (limit: number) => limit >= 1_000_000 ? `$${limit / 1_000_000}M` : `$${limit / 1000}K`;
 
@@ -132,9 +132,9 @@ function renderUnderwritingHtml(record: CompletedAssessment, result: Underwritin
     const { quote } = outcome;
     const rows = quote.limits.map(l => `<div class="category"><div>${escape(limitLabel(l.limit))} per claim${
       l.limit === quote.defaultLimit ? '<small>shown by default</small>' : ''}</div><div></div><div class="points">${escape(usd(l.annualPremium))}</div></div>`).join('');
-    const conditions = quote.conditions.length ? `<h2>Conditions to keep within 90 days</h2>${quote.conditions.map((c, i) =>
+    const conditions = quote.conditions.length ? `<h2>Improvements to complete within 90 days</h2>${quote.conditions.map((c, i) =>
       `<div class="step"><div class="step-number">${i + 1}</div><div><div class="step-title">${escape(c.what)}</div>${escape(c.why)}</div><div class="gain">${c.dueDays} days</div></div>`).join('')}` : '';
-    outcomeHtml = `<h2>Indicative quote</h2><p class="lead">Annual premium by limit of liability. ${escape(PROVISIONAL_DISCLOSURE)}</p>${rows}${conditions}`;
+    outcomeHtml = `<h2>Quote</h2><p class="lead">Annual premium by limit of liability.</p>${rows}${conditions}`;
   } else if (outcome.type === 'schedule') {
     outcomeHtml = `<h2>Next step</h2><p>${escape(outcome.schedule.message)}</p><p class="lead">Book a time: ${escape(outcome.schedule.bookingUrl)}</p>`;
   } else {
@@ -144,7 +144,6 @@ function renderUnderwritingHtml(record: CompletedAssessment, result: Underwritin
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Arca Assessment Report: ${escape(firm)}</title>
 <style>${BASE_STYLE}
-  .disclosure { margin: 10px 0 0; padding: 7px 12px; border: 1px solid ${COLORS.oro}; background: rgba(255,198,89,.12); border-radius: 10px; font-size: 9pt; }
   h2 { break-after: avoid; }
   .lead { margin: 0 0 6px; color: rgba(28,44,91,.75); }
   .category, .step, .answer { break-inside: avoid; }
@@ -158,7 +157,6 @@ function renderUnderwritingHtml(record: CompletedAssessment, result: Underwritin
   <header><span class="brand">Arca</span><span class="kind">Assessment Report</span></header>
   <h1>${escape(firm)}</h1>
   <div class="meta">${firmName ? `${escape(layer1.domain)}<br>` : ''}Assessment completed ${escape(longDate(result.completedAt))}</div>
-  <p class="disclosure">${escape(PROVISIONAL_DISCLOSURE)}</p>
 
   <section class="score">
     <div class="total">${displayedScore(result.compositeScore)}<small> / 100</small></div>
@@ -173,7 +171,7 @@ function renderUnderwritingHtml(record: CompletedAssessment, result: Underwritin
   ${outcomeHtml}
 
   <h2>Action plan</h2>
-  ${result.actionPlan.length ? `<p class="lead">Improvements drawn from the answers. Each point gain is an estimate on its own, not a promised outcome.</p>
+  ${result.actionPlan.length ? `<p class="lead">Improvements drawn from the answers, with the points each would add on its own.</p>
   ${result.actionPlan.map((item, index) => `<div class="step"><div class="step-number">${index + 1}</div><div><div class="step-title">${escape(item.title)}</div>${
     escape(item.detail)}</div><div class="gain">Up to +${Math.round(item.pointsGain)} points</div></div>`).join('')}`
     : '<p class="none">No additional improvements were identified from the answers. This is not an assurance that all risks are addressed.</p>'}
@@ -184,7 +182,7 @@ function renderUnderwritingHtml(record: CompletedAssessment, result: Underwritin
     escape(answerText(question, record.answers[question.id]))}<small>${escape(question.domainLabel)}${
     question.scored ? '' : ' · context only, not scored'}</small></div>`).join('')}
 
-  <footer>Built from the Quick Scan of ${escape(layer1.domain)} and the answers above. Question bank ${escape(result.bankVersion)} ·
-  Configuration ${escape(result.configVersion)} · Assessment ${escape(result.assessmentId)} · Scan ${escape(result.scanId)}.</footer>
+  <footer>Built from the Quick Scan of ${escape(layer1.domain)} and the answers above. Assessment ${escape(result.assessmentId)} ·
+  Scan ${escape(result.scanId)}.</footer>
 </body></html>`;
 }

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { swaggerUI } from '@hono/swagger-ui';
-import { Layer1Result, DomainResolution, ScanRequest, type Layer1Pipeline, type DomainResolver, type PipelineResult,
+import { Layer1Result, DomainResolution, ScanErrorResponse, ScanRequest, type Layer1Pipeline, type DomainResolver, type PipelineResult,
   type ScanResponse } from '@arca/contracts';
 import { DEBUG_REQUEST_HEADER, DEBUG_SCENARIO_HEADER, type DebugScenario } from '@arca/contracts/debug';
 import { issueSessionToken, verifySessionToken } from '../auth/session-token.js';
@@ -31,6 +31,8 @@ export type AppDeps = {
   assessmentMaxWritesPerMinute?: number;
   /** Layer 2's bank for new assessments; the default is the demo bank the older tests drive (compose.ts passes the env's). */
   assessmentEngine?: 'underwriting' | 'demo'; underwritingBookingUrl?: string;
+  /** BINDING_ENABLED: whether this deployment issues policies. Absent means off. */
+  bindingEnabled?: boolean;
   limiter?: ScanLimiter; now?: () => number; scanCacheTtlMs?: number; partialRepairCooldownMs?: number;
   /** Turns the report's HTML into a PDF. Without it the report endpoint answers 503. */
   renderReport?: (html: string) => Promise<Uint8Array<ArrayBuffer>>;
@@ -74,6 +76,9 @@ export function createApp(deps: AppDeps) {
   }
   app.get('/openapi.json', c => c.json(buildOpenApiDocument()));
   app.get('/docs', swaggerUI({ url: '/openapi.json' }));
+  // Built before the scan routes: POST /scan reads it for the reassessment window of a declined assessment.
+  const assessmentRepository: AssessmentRepository = deps.assessmentRepository ?? (deps.repository instanceof InMemoryRepository
+    ? new InMemoryAssessmentRepository() : (() => { throw new Error('An assessment repository is required with durable scan storage'); })());
   app.post('/scan', async c => {
     const body = ScanRequest.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: 'invalid_request', message: 'A valid email and a non-empty domain are required' }, 400);
@@ -94,7 +99,11 @@ export function createApp(deps: AppDeps) {
       return c.json({ error: 'rate_limited', message: 'Scan request limit exceeded' }, 429);
     }
     const started = await startScan(email, domain, scenario);
-    if (!started.ok) return c.json({ error: started.error, message: started.message }, 400);
+    if (!started.ok) {
+      return started.error === 'reassessment_locked'
+        ? c.json(ScanErrorResponse.parse({ error: started.error, message: started.message, availableFrom: started.availableFrom }), 409)
+        : c.json({ error: started.error, message: started.message }, 400);
+    }
     return c.json(started.response, started.response.status === 'COMPLETED' ? 200 : 202);
   });
   /**
@@ -102,7 +111,8 @@ export function createApp(deps: AppDeps) {
    * stored as finished, whichever way it ended.
    */
   async function startScan(email: string, domain: string, scenario: DebugScenario | null): Promise<{ ok: true; response: ScanResponse;
-    settled: Promise<void> } | { ok: false; error: 'personal_email_domain' | 'invalid_domain'; message: string }> {
+    settled: Promise<void> } | { ok: false; error: 'personal_email_domain' | 'invalid_domain'; message: string }
+    | { ok: false; error: 'reassessment_locked'; message: string; availableFrom: string }> {
     const domainResolution = DomainResolution.parse(await deps.domainResolver.resolve({ domain, email }));
     if (domainResolution.reason === 'PERSONAL_EMAIL') {
       return { ok: false, error: 'personal_email_domain', message: 'The domain belongs to an email provider, not a firm' };
@@ -112,6 +122,22 @@ export function createApp(deps: AppDeps) {
     }
     const canonicalDomain = domainResolution.canonicalDomain;
     const timestamp = now();
+    // A declined assessment holds its domain for the days its result promised, before any cache is read: the scan cache is a
+    // separate window (how long a result is reused), and a cached result must not let a held domain start again.
+    // If the window cannot be read (the migration not applied yet, the database briefly away), the scan goes ahead: one
+    // unenforced window is a smaller harm than a funnel that refuses every firm. The log line says it happened.
+    const heldUntil = scenario ? null : await assessmentRepository.declinedUntil(canonicalDomain).catch((error: unknown) => {
+      console.error('[reassessment] window unavailable, scan allowed', canonicalDomain, error instanceof Error ? error.message : 'Unknown error');
+      return null;
+    });
+    if (heldUntil && Date.parse(heldUntil) > timestamp) {
+      const availableFrom = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit',
+        day: '2-digit' }).format(new Date(heldUntil));
+      const spoken = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'long', day: 'numeric' })
+        .format(new Date(heldUntil));
+      return { ok: false, error: 'reassessment_locked', availableFrom,
+        message: `This firm completed an assessment recently. A new assessment can be run from ${spoken}.` };
+    }
     const scanId = `sc_${randomUUID().replaceAll('-', '')}`;
     const sessionToken = await issueSessionToken(scanId, email, deps.sessionSecret);
     // An injected scan never reads the domain cache, which would show the cached result instead of the fault.
@@ -219,14 +245,14 @@ export function createApp(deps: AppDeps) {
       elapsed: Math.max(0, now() - Date.parse(scan.created_at)) });
     return c.json({ scanId: scan.scan_id, status: scan.status, cached: scan.cached, ...(scan.result ? { result: scan.result } : {}) });
   });
-  const assessmentRepository = deps.assessmentRepository ?? (deps.repository instanceof InMemoryRepository ? new InMemoryAssessmentRepository() : null);
-  if (!assessmentRepository) throw new Error('An assessment repository is required with durable scan storage');
   const assessments = new AssessmentService({ repository: assessmentRepository, now, agent: deps.assessmentAgent,
     agentFor: debug ? scanId => debug.assessmentAgentFor(scanId) : undefined,
     planningTimeoutMs: deps.assessmentPlanningTimeoutMs, maxWritesPerMinute: deps.assessmentMaxWritesPerMinute,
     engine: deps.assessmentEngine ?? 'demo',
     // The debug modes keep the underwriter's audit in the result, for the State panel; production never sends it to a firm.
-    underwriting: { bookingUrl: deps.underwritingBookingUrl, exposeAudit: !!debug } });
+    underwriting: { bookingUrl: deps.underwritingBookingUrl, exposeAudit: !!debug, binding: deps.bindingEnabled ?? false },
+    // A policy is paid on the webapp's payment provider: where no webapp is built, none can be bought.
+    payments: deps.webapp?.services.policies });
   app.route('/', assessmentRoutes({ scans: deps.repository, repository: assessmentRepository, service: assessments, sessionSecret: deps.sessionSecret,
     renderReport: deps.renderReport, reportFault: debug ? scanId => debug.reportFault(scanId) : undefined }));
   // The webapp's own limits (DN-13 §7.4), which the debug reset forgets with the scan limiter's.

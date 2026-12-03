@@ -138,3 +138,101 @@ Decidido por Jesús:
 - **Dev** no tiene back: el front responde desde una grabación del mock.
 
 Detalle y estado en `docs/deployment/ENVIRONMENTS.md`.
+
+## 6. Formas de pago y emisión de pólizas (config 1.3.0, contratos 0.7.0)
+
+Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
+
+- **Config 1.3.0** = 1.2.0 (B1, en `main`) + `payment` (`annual_discount_pct` 0.10, `installment_count` 12, `installment_surcharge_pct` 0,
+  `policy_term_days` 365) + `policy.number_state` 'FL'. Son términos de negocio, iguales en pilot y producción, pendientes
+  del Insurance Advisor. La 1.1.0 y la 1.2.0 quedan intactas. Los dos bloques van juntos (el schema y los dos validadores lo exigen).
+- **Cuotas**: total mensual = `round(prima × (1 + recargo))`, repartido en enteros; el residuo va en la **primera** cuota
+  (`firstInstallmentAmount`), nunca en la última. Si divide exacto, primera = regular. Redondeo half-up con seis decimales
+  previos (`roundDollars`), igual en `validate_capa2.py` con `Decimal`.
+- **Número de póliza**: `ARCA-{number_state}-{YYYY}-{NNNNNN}` desde `public.policy_number_seq`, dentro de la RPC
+  `issue_policy`. Global, sin reinicio anual. El año es el de emisión en America/New_York. Cuando Arca escriba en más
+  estados, el segmento sale de la jurisdicción de la póliza, nunca de Capa 1 (puede venir null).
+- **Idempotencia**: misma petición → 200 con la póliza existente; otro límite u otro plan → 409 `policy_exists` con la
+  póliza. Lock por assessment en la RPC: un doble clic no consume número. `UNIQUE (assessment_id)` como respaldo.
+- **Montos**: se recalculan repitiendo el motor sobre el config, la Capa 1 y las respuestas congelados; el request solo
+  elige límite y plan. Si la repetición no da la prima cotizada, la emisión falla (500) en vez de emitir otra cifra.
+- **Assessments con 1.1.0 o 1.2.0**: 409, sin opciones de pago ni póliza. Aplicarles 1.3.0 rompería el snapshot.
+- **Sin cobro**: no hay carrier. El paso de cobro irá entre la validación y la emisión; el resto no cambia.
+
+- **`BINDING_ENABLED`** (interruptor del despliegue, no del config): apagado en producción al principio (encendido desde el
+  2026-12-03 para la demo de Lloyd's Lab, §8), encendido en pilot y, por
+  defecto, en mock. Apagado, el motor deja fuera `paymentOptions`, `presented()` las quita también de resultados guardados
+  con el interruptor encendido, y `POST /policy` responde 409. Detalle en `docs/deployment/ENVIRONMENTS.md`.
+- **Mock** emite con el repositorio en memoria y un contador determinista que `/__debug/reset` reinicia; el overlay de
+  escenarios aislados comparte ese contador, así que dos pólizas del mock nunca repiten número.
+
+**Limitaciones conocidas**
+
+- La sesión de la firma dura 24 h (`service.ts`, `410 expired`): una firma que tarda dos días en decidir pierde la
+  cotización. Arreglarlo bien pide reingreso con magic link, cuando haya cobro real.
+- **Producción no aplica migraciones sola**: `20261203000000_policies.sql` necesita `npm run db:push` a mano contra
+  "Arca-base". Pilot la aplica en su deploy (`deploy/pilot/db/migrate.sh`).
+- La webapp (`organizations.ts`) muestra el resultado guardado sin pasar por `presented()`: si `BINDING_ENABLED` se apagara
+  después de haber cotizado con él encendido, la webapp seguiría mostrando esas `paymentOptions` (la emisión igual responde
+  409). Con producción encendida desde el 2026-12-03, aplica si algún día se vuelve a apagar.
+- El repo del back **no tiene `CLAUDE.md`**: opera sin una fuente de verdad equivalente a la del front, lo que explica
+  desalineaciones vistas entre los dos repos. Pendiente, fuera de este cambio.
+
+## 7. Encuadre en firme: el reporte, el rechazo y la ventana de reevaluación (2026-12-03)
+
+- **Los PDF se leen como reportes terminados.** Fuera del de assessment y del Quick Scan: "provisional", "indicative",
+  "estimate", "not an offer of insurance", el aviso de demo y las versiones internas (banco, config, scoring). La sección
+  de la cotización se titula "Quote" y las condiciones "Improvements to complete within 90 days": no hay cláusulas ni
+  términos de cobertura. El reporte del banco demo anterior conserva su aviso de demo (es verdad para ese banco), pero ya
+  no imprime versiones; con la sesión de 24 h, ese PDF ya no se puede pedir de ningún assessment real.
+- **Un `declined` no tiene reporte**: `GET /assessment/:id/report.pdf` responde `409 conflict`.
+- **Textos que llegan a pantalla.** El mensaje de `declined` no nombra regla, respuesta ni score. El plan de acción usa
+  el texto de mejora de cada pregunta (`improvement` en `bank.ts`), nunca la pregunta con su mejor respuesta; las
+  preguntas de historial (C1, C3, P2-3, PS-1) y las de uso de IA (P0-1, P3-4) no generan pasos. Las condiciones de una
+  cotización usan los mismos textos de mejora: son las mejoras más grandes, nunca el historial. Si solo el historial dejó a
+  la firma bajo el umbral de auto-bind, la decisión sigue siendo `bind_with_conditions` pero la cotización sale sin
+  condiciones (pendiente de decisión de producto: mantenerlo así o tratarlo de otra forma).
+- **`reassessAfterDays` se hace cumplir.** `POST /scan` responde `409 reassessment_locked` con `availableFrom` (día en
+  America/New_York) mientras un assessment `declined` del dominio esté dentro de su ventana, medida desde su
+  `completed_at` con los días que lleva su propio resultado. Se comprueba antes del caché de scans, que es otra ventana:
+  un resultado en caché nunca deja empezar a un dominio retenido. La base lo calcula con la RPC `declined_until`
+  (migración `20261203000001_reassessment_window.sql`, que **también necesita `npm run db:push` a mano en producción**).
+  El bloqueo es por dominio, cualquiera que sea el email. Los escenarios de debug inyectados no lo consultan. Si la ventana
+  no se puede leer (migración sin aplicar, base caída), el scan sigue y queda una línea `[reassessment]` en el log: una
+  ventana sin hacer cumplir es menos daño que un embudo que rechaza a todas las firmas.
+
+## 8. La compra de la póliza pasa por el pago (Prompt 21, 2026-12-03)
+
+Corrige el §6: `POST /assessment/:id/policy` ya no emite. Abre el pago, y la póliza se emite cuando el pago se confirma.
+
+- **Pre-checkout obligatorio.** Paga la organización que reclamó el scan (cuenta, firma, claim). Antes:
+  `409 pre_checkout_required`. El pagador es el email del scan, el mismo que el claim comprobó.
+- **Ciclo de vida** (`supabase/migrations/20261203000000_policies.sql`, editada en sitio porque no está aplicada en
+  ningún entorno): la póliza nace `pending_payment`, sin número ni fechas. Pasa a `issued` solo con el pago confirmado,
+  y recién ahí toma su número de la secuencia, su `issued_at` y su vigencia. Un checkout abandonado no quema números.
+  Un pago fallido o una sesión vencida la dejan pendiente; nunca se borra. Una por assessment, siempre.
+- **Mismo Stripe que la suscripción**: el proveedor de la webapp, el cliente de Stripe de la organización
+  (`organizationCustomer`, compartido) y el mismo `/billing/webhook`. La metadata lleva `purpose: policy_premium`,
+  `policy_id`, `org_id`, `assessmentId`, `scanId`, `limitAmount` y `paymentOption`, en la sesión y en lo que crea (el
+  pago o la suscripción). El webhook manda esos eventos a `PolicyPaymentsService` y nunca los aplica como suscripción a
+  la plataforma; la reconciliación diaria también los salta.
+- **Planes en Stripe**: anual = `mode: payment` por el total. Mensual = `mode: subscription` con un precio ad hoc de la
+  cuota regular, el residuo del redondeo como cargo único en la primera factura, y al confirmarse el pago un schedule
+  de una fase de 12 meses (`duration`, el SDK 23 ya no tiene `iterations`) que cancela al terminar.
+- **Idempotencia**: misma petición → misma sesión abierta; sesión vencida → sesión nueva sobre el mismo registro (la
+  clave de idempotencia lleva la sesión que reemplaza); otro límite o plan antes de pagar → mismo registro con los
+  términos nuevos y la sesión vieja cerrada; ya emitida → 200 con la póliza (mismos términos) o 409 `policy_exists`.
+  El webhook repetido no emite dos veces ni toma dos números (estado de la póliza bajo bloqueo de fila, y `event.id`).
+- **`GET /assessment/:id/policy`** emite una póliza pendiente cuyo checkout el proveedor ya da por pagado: la página de
+  confirmación no depende de que el webhook llegue a tiempo.
+- **Acceso a Capa 3**: una organización tiene acceso con suscripción pagada **o** con una póliza vigente hoy (día de
+  America/New_York, de `effective_from` incluido a `effective_to` excluido). `OrgAccess.paidAccess` y `OrgView.paidAccess`.
+  Decidido por el usuario. La póliza no toca `billing_status`.
+- **Modos simulados** (mock, pilot): pagan con `POST /__debug/billing/pay`, que emite la póliza por el mismo camino.
+
+**Pendiente**
+
+- **Pilot no tiene Stripe real**: su webapp es simulada. Hacer la demo con tarjetas de test en pilot pide separar el
+  proveedor de pagos de la webapp y cargar llaves de Stripe test y un endpoint de webhook de pilot (opción b, sin decidir).
+- **Producción** necesita las dos migraciones a mano (`npm run db:push`). `BINDING_ENABLED=true` en producción desde el
+  2026-12-03 (decisión del CEO: la demo de Lloyd's Lab corre en arcacover.com; Stripe en modo test).

@@ -26,6 +26,20 @@ export type ProviderSubscription = {
   planCode: string | null;
   interval: 'month' | 'year' | null;
   currentPeriodStart: string | null; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; livemode: boolean;
+  /** `policy_premium` for the subscription of a monthly policy plan, which is never the organization's platform subscription. */
+  purpose?: string | null;
+};
+
+/** The purpose a policy's payment carries in its metadata, so its events never move the organization's platform subscription. */
+export const POLICY_PREMIUM = 'policy_premium';
+/** What the payment of a policy's premium charges (config 1.3.0): every amount recomputed by the back, in whole dollars. */
+export type PolicyCheckoutInput = {
+  orgId: string; customerId: string; policyId: string; assessmentId: string; scanId: string;
+  limitAmount: number; paymentOption: 'annual' | 'monthly'; totalAmount: number;
+  installmentCount: number; installmentAmount: number; firstInstallmentAmount: number;
+  successUrl: string; cancelUrl: string; prefilled?: boolean;
+  /** The session this one replaces (expired, or for other terms), so a deliberate new session is never a replay of the old one. */
+  after?: string | null;
 };
 
 export type ProviderCheckout = {
@@ -35,6 +49,8 @@ export type ProviderCheckout = {
   uiMode: 'hosted' | 'embedded' | null;
   /** What Stripe.js mounts an embedded session with; null for any other. Never stored by the back. */
   clientSecret: string | null;
+  /** Whether the session's money was collected (Stripe's payment_status `paid` or `no_payment_required`). */
+  paid?: boolean;
 };
 
 /**
@@ -56,6 +72,10 @@ export type ProviderEvent = {
   orgId: string | null; customerId: string | null; subscriptionId: string | null; checkoutSessionId: string | null;
   /** An invoice's, a refund's or a dispute's amount, for the audit row; never a card detail. */
   amountCents: number | null; currency: string | null;
+  /** From the object's metadata: `policy_premium` and the policy for the payment of a policy, null for the platform subscription. */
+  purpose?: string | null; policyId?: string | null;
+  /** For a checkout session: whether its money was collected. */
+  paid?: boolean | null;
 };
 
 /** The provider did not answer, or answered with its own failure (a 5xx, a timeout, a rate limit): nothing was done (DN-13 §7.3, 502). */
@@ -110,6 +130,14 @@ export interface BillingProvider {
    * the account does not know it. Throws BillingUnavailable when the provider cannot be asked.
    */
   priceState(priceId: string): Promise<{ active: boolean; livemode: boolean } | null>;
+  /**
+   * The Checkout of a policy's premium (Prompt 21): a one-time payment of the total for the annual plan; for the monthly plan a
+   * subscription of the regular instalment with the rounding remainder added to the first invoice. Its metadata names the purpose
+   * and the policy, on the session and on what it creates. The same policy, terms and minute give the same session.
+   */
+  createPolicyCheckout(input: PolicyCheckoutInput): Promise<{ sessionId: string; url: string; expiresAt: string }>;
+  /** Ends a monthly policy's subscription after its instalments; a subscription already limited is left as it is. */
+  limitPolicySubscription(subscriptionId: string, installments: number): Promise<void>;
 }
 
 const id = (prefix: string) => `${prefix}_mock_${randomUUID().replaceAll('-', '')}`;
@@ -122,8 +150,10 @@ export class MockBillingProvider implements BillingProvider {
   readonly needsCatalogPrice = false;
   /** Organizations whose subscription was canceled, for the tests. */
   readonly canceled: string[] = [];
-  private readonly sessions = new Map<string, { orgId: string; plan: PlanRecord; customerId: string; status: 'open' | 'complete' | 'expired';
-    subscriptionId: string | null; clientSecret: string | null }>();
+  private readonly sessions = new Map<string, { orgId: string; plan: PlanRecord | null; customerId: string; status: 'open' | 'complete' | 'expired';
+    subscriptionId: string | null; clientSecret: string | null; policy?: PolicyCheckoutInput }>();
+  /** Monthly policy subscriptions limited to their instalments, for the tests: subscription id → instalments. */
+  readonly limitedPolicySubscriptions = new Map<string, number>();
   private readonly subscriptions = new Map<string, ProviderSubscription>();
   private readonly appBaseUrl: string;
 
@@ -165,7 +195,28 @@ export class MockBillingProvider implements BillingProvider {
   async checkoutState(sessionId: string): Promise<ProviderCheckout | null> {
     const session = this.sessions.get(sessionId);
     return session ? { sessionId, orgId: session.orgId, customerId: session.customerId, subscriptionId: session.subscriptionId,
-      status: session.status, livemode: false, uiMode: session.clientSecret ? 'embedded' : 'hosted', clientSecret: session.clientSecret } : null;
+      status: session.status, livemode: false, uiMode: session.clientSecret ? 'embedded' : 'hosted', clientSecret: session.clientSecret,
+      paid: session.status === 'complete' } : null;
+  }
+  async createPolicyCheckout(input: PolicyCheckoutInput) {
+    const sessionId = id('cs');
+    this.sessions.set(sessionId, { orgId: input.orgId, plan: null, customerId: input.customerId, status: 'open', subscriptionId: null,
+      clientSecret: null, policy: structuredClone(input) });
+    return { sessionId, url: `${this.appBaseUrl}/checkout/mock-payment?session=${encodeURIComponent(sessionId)}`,
+      expiresAt: new Date(this.now() + CHECKOUT_TTL_MS).toISOString() };
+  }
+  async limitPolicySubscription(subscriptionId: string, installments: number) {
+    if (!this.limitedPolicySubscriptions.has(subscriptionId)) this.limitedPolicySubscriptions.set(subscriptionId, installments);
+  }
+  /** Whether the session is the payment of a policy (the debug route pays those through the policy path). */
+  isPolicySession(sessionId: string): boolean { return this.sessions.get(sessionId)?.policy !== undefined; }
+  /** Pays a policy's simulated checkout: the session completes, with a subscription for the monthly plan. Null if it cannot be paid. */
+  payPolicy(sessionId: string): { sessionId: string; policyId: string; subscriptionId: string | null } | null {
+    const session = this.sessions.get(sessionId);
+    if (!session?.policy || session.status !== 'open') return null;
+    session.status = 'complete';
+    session.subscriptionId = session.policy.paymentOption === 'monthly' ? id('sub') : null;
+    return { sessionId, policyId: session.policy.policyId, subscriptionId: session.subscriptionId };
   }
   async parseWebhook() { return null; }
   async createPrice(_input: { plan: PlanRecord; amountCents: number; currency: string; interval: 'month' | 'year' }) {
@@ -178,7 +229,7 @@ export class MockBillingProvider implements BillingProvider {
   /** The event a completed checkout would send; null for an unknown session or one already paid. */
   pay(sessionId: string): BillingEvent | null {
     const session = this.sessions.get(sessionId);
-    if (!session || session.status !== 'open') return null;
+    if (!session?.plan || session.status !== 'open') return null;
     const start = new Date(this.now());
     const periodEnd = new Date(this.now());
     if (session.plan.interval === 'year') periodEnd.setUTCFullYear(periodEnd.getUTCFullYear() + 1);
@@ -186,8 +237,9 @@ export class MockBillingProvider implements BillingProvider {
     const subscriptionId = id('sub');
     session.status = 'complete';
     session.subscriptionId = subscriptionId;
+    const plan = session.plan;
     this.subscriptions.set(subscriptionId, { subscriptionId, customerId: session.customerId, orgId: session.orgId, status: 'active',
-      priceId: catalogIdsOf(session.plan, 'test').priceId, planCode: session.plan.code, interval: session.plan.interval, currentPeriodStart: start.toISOString(),
+      priceId: catalogIdsOf(plan, 'test').priceId, planCode: plan.code, interval: plan.interval, currentPeriodStart: start.toISOString(),
       currentPeriodEnd: periodEnd.toISOString(), cancelAtPeriodEnd: false, livemode: false });
     return { id: id('evt'), type: 'checkout.completed', orgId: session.orgId, status: 'active', planCode: session.plan.code,
       customerId: session.customerId, subscriptionId, currentPeriodEnd: periodEnd.toISOString(), checkoutSessionId: sessionId };

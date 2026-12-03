@@ -212,6 +212,13 @@ export function createDebugTools(options: {
         if (refused) return refused;
         const body = MockPayment.safeParse(await c.req.json().catch(() => null));
         if (!body.success) return c.json({ error: 'invalid_request', message: 'A checkout session id is required' }, 400);
+        // The payment of a policy (Prompt 21): the session completes and the policy is issued, as Stripe's webhook would.
+        if (webapp.billing.isPolicySession(body.data.sessionId)) {
+          const paid = webapp.billing.payPolicy(body.data.sessionId);
+          if (!paid) return c.json({ error: 'conflict', message: 'Unknown or already paid checkout session' }, 409);
+          await webapp.services.policies.settle(paid.policyId, { sessionId: paid.sessionId, subscriptionId: paid.subscriptionId });
+          return c.json({ ok: true });
+        }
         const event = webapp.billing.pay(body.data.sessionId);
         // After a reset the session may name an organization that no longer exists.
         if (!event || await webapp.services.billing.applySimulatedEvent(event) !== 'applied') {

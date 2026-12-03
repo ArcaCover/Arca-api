@@ -111,12 +111,34 @@ export const PremiumBuildUp = z.object({
   confidenceLoad: z.number().positive(), limitFactor: z.number().positive(), jurisdictionFactor: z.number().positive(),
   minimumApplied: z.boolean(),
 }).strict();
+/** One way to pay a limit's annual premium (config 1.3.0). Every amount is whole dollars, computed by the back. */
+export const PaymentOptionId = z.enum(['annual', 'monthly']);
+export type PaymentOptionId = z.infer<typeof PaymentOptionId>;
+export const PaymentOption = z.object({
+  id: PaymentOptionId,
+  /** What the firm pays over the policy term. */
+  totalAmount: z.number().int().positive(),
+  installmentCount: z.number().int().positive(),
+  /** The regular instalment. */
+  installmentAmount: z.number().int().positive(),
+  /** The first instalment: the regular one plus the rounding remainder; equal to it when the total divides evenly. */
+  firstInstallmentAmount: z.number().int().positive(),
+  /** What the plan saves against the annual premium (the annual discount); 0 for the monthly plan. */
+  savingsAmount: z.number().int().nonnegative(),
+}).strict();
+export type PaymentOption = z.infer<typeof PaymentOption>;
+/** One limit of a quote. `paymentOptions` is absent on quotes scored before config 1.3.0. */
+export const QuoteLimit = z.object({
+  limit: z.number().int().positive(), annualPremium: z.number().int().positive(),
+  paymentOptions: z.array(PaymentOption).optional(),
+}).strict();
+export type QuoteLimit = z.infer<typeof QuoteLimit>;
 export const UnderwritingOutcome = z.discriminatedUnion('type', [
   z.object({ type: z.literal('quote'), quote: z.object({
     currency: z.literal('USD'), indicative: z.literal(true),
     /** The limit the build-up below prices; the firm picks another from `limits`, never Arca. */
     defaultLimit: z.number().int().positive(),
-    limits: z.array(z.object({ limit: z.number().int().positive(), annualPremium: z.number().int().positive() }).strict()).min(1),
+    limits: z.array(QuoteLimit).min(1),
     buildUp: PremiumBuildUp, conditions: z.array(QuoteCondition).max(3),
   }).strict() }).strict(),
   z.object({ type: z.literal('schedule'), schedule: z.object({
@@ -162,6 +184,45 @@ export type UnderwritingResult = z.infer<typeof UnderwritingResult>;
 export const AssessmentResult = z.union([UnderwritingResult, LegacyAssessmentResult]);
 export type AssessmentResult = z.infer<typeof AssessmentResult>;
 export const isUnderwritingResult = (result: AssessmentResult): result is UnderwritingResult => 'outcome' in result;
+/** POST /assessment/:id/policy. The firm names the limit and the plan; every amount comes from the frozen config. */
+export const IssuePolicyRequest = z.object({
+  limitAmount: z.number().int().positive(), paymentOption: PaymentOptionId,
+}).strict();
+export type IssuePolicyRequest = z.infer<typeof IssuePolicyRequest>;
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/**
+ * A policy bought from an assessment's quote (0.7.0). It is born `pending_payment`, with no number, when the firm opens the payment;
+ * it becomes `issued`, with its number, its date of issue and its period, only once the payment is confirmed. A payment that fails
+ * or expires leaves it pending.
+ */
+export const PolicyStatus = z.enum(['pending_payment', 'issued', 'cancelled']);
+export type PolicyStatus = z.infer<typeof PolicyStatus>;
+export const Policy = z.object({
+  policyId: z.string().uuid(),
+  /** Only an issued (or later cancelled) policy has a number. */
+  policyNumber: z.string().regex(/^ARCA-[A-Z]{2}-\d{4}-\d{6,}$/).nullable(), assessmentId: z.string(),
+  limitAmount: z.number().int().positive(), annualPremium: z.number().int().positive(), paymentOption: PaymentOptionId,
+  totalAmount: z.number().int().positive(), installmentCount: z.number().int().positive(),
+  installmentAmount: z.number().int().positive(), firstInstallmentAmount: z.number().int().positive(),
+  effectiveFrom: isoDate.nullable(), effectiveTo: isoDate.nullable(), status: PolicyStatus,
+  issuedAt: z.string().datetime({ offset: true }).nullable(),
+}).strict();
+export type Policy = z.infer<typeof Policy>;
+/**
+ * POST /assessment/:id/policy: the payment to send the firm to. `checkoutUrl` is the Checkout page while the policy is pending, and
+ * null once it is issued (the same request after the payment answers the issued policy, with no new session).
+ */
+export const PolicyCheckoutResponse = z.object({
+  policyId: z.string().uuid(), status: z.enum(['pending_payment', 'issued']), checkoutUrl: z.string().url().nullable(), policy: Policy,
+}).strict();
+export type PolicyCheckoutResponse = z.infer<typeof PolicyCheckoutResponse>;
+/** 409 from POST /assessment/:id/policy when the assessment already issued a policy with another limit or plan. */
+export const PolicyConflictResponse = z.object({
+  error: z.literal('policy_exists'), message: z.string(), policy: Policy,
+}).strict();
+export type PolicyConflictResponse = z.infer<typeof PolicyConflictResponse>;
 export const AssessmentError = z.object({ error: z.enum(['scan_not_ready', 'assessment_exists',
   'not_found', 'invalid_answer', 'not_visible', 'incomplete', 'already_completed', 'expired',
-  'unauthorized', 'not_ready', 'rate_limited', 'conflict', 'invalid_request', 'internal_error']), message: z.string() }).strict();
+  'unauthorized', 'not_ready', 'rate_limited', 'conflict', 'invalid_request', 'internal_error',
+  // POST /assessment/:id/policy before the pre-checkout: the scan was not claimed by an organization yet (account, firm, claim).
+  'pre_checkout_required']), message: z.string() }).strict();

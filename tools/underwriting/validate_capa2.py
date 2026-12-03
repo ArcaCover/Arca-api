@@ -12,7 +12,9 @@ Exit code 0 = valid. Exit code 1 = at least one invariant failed.
 """
 
 import json
+import re
 import sys
+from decimal import ROUND_HALF_UP, Decimal
 
 PROFILE_ORDER = ["P0", "P1", "P2", "P3", "P4"]
 CATEGORIES = ["aidg", "ps", "fm"]
@@ -50,6 +52,19 @@ class Report:
         else:
             print("VALID: all invariants hold.")
         return 1 if self.failures else 0
+
+
+def round_dollars(value):
+    """Whole dollars, half up, exactly as the engine's roundDollars: six decimals first, then the unit.
+    Python's round() rounds half to even and would part from the engine on a .5."""
+    six = Decimal(value).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    return int(six.quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def split_installments(total, count):
+    """[first, regular]: count whole-dollar instalments that add up to total; the remainder goes on the first."""
+    regular = total // count
+    return total - regular * (count - 1), regular
 
 
 def profile_ge(profile, floor):
@@ -279,6 +294,47 @@ def main(path):
         for opt in q.get("options", []):
             if not isinstance(opt.get("points"), (int, float)):
                 rep.fail("option-points", f"{qid}/{opt.get('id')} has no numeric points")
+
+    # --- Invariant 11: payment plans (config 1.2.0) --------------------------
+    print("\nPayment plans")
+    pay = cfg.get("payment")
+    pol = cfg.get("policy")
+    if pay is None:
+        rep.warn("payment-missing", "no payment block: quotes offer no payment plans and no policy can be issued")
+    else:
+        discount = pay.get("annual_discount_pct")
+        count = pay.get("installment_count")
+        surcharge = pay.get("installment_surcharge_pct")
+        term = pay.get("policy_term_days")
+        number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        whole = lambda v: isinstance(v, int) and not isinstance(v, bool)
+        if not number(discount) or not 0 <= discount <= 0.5:
+            rep.fail("payment-discount", f"annual_discount_pct is {discount}, expected between 0 and 0.5")
+        if not whole(count) or count < 1:
+            rep.fail("payment-installments", f"installment_count is {count}, expected a whole number of at least 1")
+        if not number(surcharge) or surcharge < 0:
+            rep.fail("payment-surcharge", f"installment_surcharge_pct is {surcharge}, expected 0 or more")
+        if not whole(term) or term <= 0:
+            rep.fail("payment-term", f"policy_term_days is {term}, expected a whole number above 0")
+        if number(discount) and whole(count) and count >= 1 and number(surcharge) and surcharge >= 0:
+            minimum = cfg["pricing"]["minimum_premium"]
+            for premium in range(int(minimum), int(minimum) + count + 1):
+                total = round_dollars(premium * (1 + surcharge))
+                first, regular = split_installments(total, count)
+                if first + regular * (count - 1) != total:
+                    rep.fail("payment-split", f"premium {premium}: instalments add up to {first + regular * (count - 1)}, not {total}")
+                    break
+                if regular < 1:
+                    rep.fail("payment-split", f"premium {premium}: a monthly total of {total} in {count} instalments leaves an instalment under $1")
+                    break
+            total = round_dollars(minimum * (1 + surcharge))
+            first, regular = split_installments(total, count)
+            rep.fact("monthly plan on the minimum premium", f"{first} + {count - 1} x {regular} = {total}")
+            rep.fact("annual plan on the minimum premium", f"{round_dollars(minimum * (1 - discount))}")
+    if (pay is None) != (pol is None):
+        rep.fail("policy-number", "payment and policy come together")
+    elif pol is not None and not re.fullmatch(r"[A-Z]{2}", str(pol.get("number_state"))):
+        rep.fail("policy-number", f"number_state is {pol.get('number_state')}, expected two capital letters")
 
     print()
     return rep.render()

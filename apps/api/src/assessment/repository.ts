@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AnswerValue, AssessmentEvidence, AssessmentResult, AssessmentStatus, Layer1Result, RenderedQuestion } from '@arca/contracts';
 import type { QuestionBank, planAssessment, underwriting } from '@arca/questions';
@@ -23,6 +24,20 @@ export type AnswerEvent = {
 export type AssessmentUpdate = Partial<Pick<AssessmentRecord,
   'status' | 'planner' | 'planner_model' | 'prompt_version' | 'plan' | 'rendered' | 'answers' |
   'result' | 'attested_at' | 'updated_at' | 'completed_at' | 'answer_write_count'>>;
+/** A row of `policies` (supabase/migrations/20261203000000_policies.sql). */
+export type PolicyRecord = {
+  id: string; policy_number: string | null; assessment_id: string; scan_id: string; org_id: string; limit_amount: number;
+  annual_premium: number; payment_option: 'annual' | 'monthly'; total_amount: number; installment_count: number;
+  installment_amount: number; first_installment_amount: number; status: 'pending_payment' | 'issued' | 'cancelled';
+  config_version: string; bank_version: string; number_state: string; policy_term_days: number;
+  checkout_session_id: string | null; checkout_url: string | null; checkout_expires_at: string | null;
+  paid_session_id: string | null; subscription_id: string | null; issued_at: string | null;
+  effective_from: string | null; effective_to: string | null; created_at: string; updated_at: string;
+};
+/** What the API sends to open a pending policy: the terms it recomputed from the frozen config, never a number. */
+export type PolicyOpen = Pick<PolicyRecord, 'assessment_id' | 'scan_id' | 'org_id' | 'limit_amount' | 'annual_premium' | 'payment_option'
+  | 'total_amount' | 'installment_count' | 'installment_amount' | 'first_installment_amount' | 'config_version' | 'bank_version'
+  | 'number_state' | 'policy_term_days'> & { at: string };
 export interface AssessmentRepository {
   /** Unique scan_id makes even simultaneous create requests return the same assessment. */
   create(record: AssessmentRecord): Promise<AssessmentRecord>;
@@ -31,17 +46,74 @@ export interface AssessmentRepository {
   /** A revision mismatch returns null. State changes and all audit events commit together. */
   commit(id: string, revision: number, update: AssessmentUpdate, events?: AnswerEvent[]): Promise<AssessmentRecord | null>;
   planningBefore(before: string): Promise<AssessmentRecord[]>;
+  /** The policy record of an assessment (pending, issued or cancelled), or null. */
+  policy(assessmentId: string): Promise<PolicyRecord | null>;
+  policyById(id: string): Promise<PolicyRecord | null>;
+  /**
+   * Opens the assessment's pending policy, or returns the record it holds, atomically: one record per assessment ever. A pending one
+   * asked for with another limit or plan takes the new terms and drops its checkout (`changed`); an issued one is returned as it is.
+   */
+  openPendingPolicy(open: PolicyOpen): Promise<{ created: boolean; changed: boolean; policy: PolicyRecord }>;
+  /** Records the Checkout Session a pending policy is paid through; a policy no longer pending comes back unchanged. */
+  setPolicyCheckout(id: string, checkout: { session_id: string; url: string; expires_at: string }): Promise<PolicyRecord>;
+  /**
+   * Issues a pending policy whose payment was confirmed: its number from the store's sequence, now, its date of issue and its period.
+   * `issued` is false for a policy already issued: a repeated confirmation changes nothing and takes no number.
+   */
+  issuePaidPolicy(id: string, paid: { issued_at: string; paid_session_id: string | null; subscription_id: string | null })
+    : Promise<{ issued: boolean; policy: PolicyRecord }>;
+  /** Whether the organization holds an issued policy in force on that day (YYYY-MM-DD). */
+  policyInForce(orgId: string, day: string): Promise<boolean>;
+  /**
+   * Until when a declined assessment holds the domain from a new scan: its completion plus the `reassessAfterDays` its own
+   * result carries, the latest across the domain's declined assessments; null when none holds it.
+   */
+  declinedUntil(canonicalDomain: string): Promise<string | null>;
 }
 const mutable = new Set(['status', 'planner', 'planner_model', 'prompt_version', 'plan', 'rendered', 'answers',
   'result', 'attested_at', 'updated_at', 'completed_at', 'answer_write_count']);
+
+/** The calendar day of an instant in America/New_York: the day a policy is issued and starts. */
+export function newYorkDay(instant: number): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(instant));
+}
+export function addDays(day: string, days: number): string {
+  return new Date(Date.parse(`${day}T00:00:00.000Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+/** A policy row as the store printed it, in the shape the in-memory store keeps: instants in ISO with Z, days as YYYY-MM-DD. */
+function policyRow(row: PolicyRecord): PolicyRecord {
+  const instant = (value: string | null) => value === null ? null : new Date(value).toISOString();
+  const day = (value: string | null) => value === null ? null : String(value).slice(0, 10);
+  return { ...row, checkout_expires_at: instant(row.checkout_expires_at), issued_at: instant(row.issued_at),
+    effective_from: day(row.effective_from), effective_to: day(row.effective_to), created_at: instant(row.created_at)!,
+    updated_at: instant(row.updated_at)! };
+}
+/** The latest end of a reassessment window among these assessments: what public.declined_until computes in the database. */
+export function latestDeclinedUntil(records: AssessmentRecord[]): string | null {
+  const ends = records.flatMap(record => {
+    const result = record.result;
+    if (record.status !== 'COMPLETED' || !record.completed_at || !result || !('outcome' in result) || result.outcome.type !== 'declined') return [];
+    return [Date.parse(record.completed_at) + result.outcome.declined.reassessAfterDays * 86_400_000];
+  });
+  return ends.length ? new Date(Math.max(...ends)).toISOString() : null;
+}
 
 /** Deliberately ephemeral. Reusing this object survives an app recreation, never a process restart. */
 export class InMemoryAssessmentRepository implements AssessmentRepository {
   private readonly records = new Map<string, AssessmentRecord>();
   private readonly byScan = new Map<string, string>();
   readonly events: Array<AnswerEvent & { assessment_id: string }> = [];
-  /** Forgets everything. The debug reset uses it; production never calls it. */
-  clear(): void { this.records.clear(); this.byScan.clear(); this.events.length = 0; }
+  private readonly policies = new Map<string, PolicyRecord>();
+  /**
+   * Stands in for public.policy_number_seq in mock mode and the tests only: wherever a database exists, the database numbers.
+   * Deterministic: it starts at 1 and the debug reset starts it again, so the same steps after a reset give the same numbers
+   * (the demo recording depends on it). A store that shares another's sequence (mock's overlay) numbers from that one.
+   */
+  constructor(private readonly policySequence: { next: number } = { next: 1 }) {}
+  /** Forgets everything, the policy sequence included. The debug reset uses it; production never calls it. */
+  clear(): void { this.records.clear(); this.byScan.clear(); this.events.length = 0; this.policies.clear(); this.policySequence.next = 1; }
+  /** The sequence, for a second store that must not number a policy the first one already numbered. */
+  get sequence() { return this.policySequence; }
   async create(record: AssessmentRecord) {
     const existing = this.byScan.get(record.scan_id);
     if (existing) return structuredClone(this.records.get(existing)!);
@@ -96,6 +168,56 @@ export class InMemoryAssessmentRepository implements AssessmentRepository {
   async planningBefore(before: string) {
     return structuredClone([...this.records.values()].filter(record => record.status === 'PLANNING' && record.updated_at < before));
   }
+  async declinedUntil(canonicalDomain: string) {
+    return latestDeclinedUntil([...this.records.values()].filter(record => record.layer1_snapshot.domain === canonicalDomain));
+  }
+  async policy(assessmentId: string) { return structuredClone(this.policies.get(assessmentId) ?? null); }
+  async policyById(id: string) { return structuredClone([...this.policies.values()].find(policy => policy.id === id) ?? null); }
+  async openPendingPolicy({ at, ...open }: PolicyOpen) {
+    // No await before the write: the check and the insert are one in-process step, as the database's lock makes them one there.
+    const stored = this.policies.get(open.assessment_id);
+    if (stored) {
+      if (stored.status !== 'pending_payment' || (stored.limit_amount === open.limit_amount && stored.payment_option === open.payment_option)) {
+        return { created: false, changed: false, policy: structuredClone(stored) };
+      }
+      Object.assign(stored, { limit_amount: open.limit_amount, annual_premium: open.annual_premium, payment_option: open.payment_option,
+        total_amount: open.total_amount, installment_count: open.installment_count, installment_amount: open.installment_amount,
+        first_installment_amount: open.first_installment_amount, checkout_session_id: null, checkout_url: null, checkout_expires_at: null,
+        updated_at: at });
+      return { created: false, changed: true, policy: structuredClone(stored) };
+    }
+    const assessment = this.records.get(open.assessment_id);
+    if (!assessment) throw new Error('Unknown assessment');
+    if (assessment.status !== 'COMPLETED') throw new Error('Only a completed assessment opens a policy');
+    if (assessment.scan_id !== open.scan_id) throw new Error('Policy scan does not match its assessment');
+    const policy: PolicyRecord = { ...open, id: randomUUID(), policy_number: null, status: 'pending_payment', checkout_session_id: null,
+      checkout_url: null, checkout_expires_at: null, paid_session_id: null, subscription_id: null, issued_at: null, effective_from: null,
+      effective_to: null, created_at: at, updated_at: at };
+    this.policies.set(open.assessment_id, policy);
+    return { created: true, changed: false, policy: structuredClone(policy) };
+  }
+  async setPolicyCheckout(id: string, checkout: { session_id: string; url: string; expires_at: string }) {
+    const policy = [...this.policies.values()].find(candidate => candidate.id === id);
+    if (!policy) throw new Error('Unknown policy');
+    if (policy.status === 'pending_payment') {
+      Object.assign(policy, { checkout_session_id: checkout.session_id, checkout_url: checkout.url, checkout_expires_at: checkout.expires_at });
+    }
+    return structuredClone(policy);
+  }
+  async issuePaidPolicy(id: string, paid: { issued_at: string; paid_session_id: string | null; subscription_id: string | null }) {
+    const policy = [...this.policies.values()].find(candidate => candidate.id === id);
+    if (!policy) throw new Error('Unknown policy');
+    if (policy.status !== 'pending_payment') return { issued: false, policy: structuredClone(policy) };
+    const day = newYorkDay(Date.parse(paid.issued_at));
+    Object.assign(policy, { status: 'issued', issued_at: paid.issued_at, effective_from: day, effective_to: addDays(day, policy.policy_term_days),
+      paid_session_id: paid.paid_session_id, subscription_id: paid.subscription_id, checkout_url: null, updated_at: paid.issued_at,
+      policy_number: `ARCA-${policy.number_state}-${day.slice(0, 4)}-${String(this.policySequence.next++).padStart(6, '0')}` });
+    return { issued: true, policy: structuredClone(policy) };
+  }
+  async policyInForce(orgId: string, day: string) {
+    return [...this.policies.values()].some(policy => policy.org_id === orgId && policy.status === 'issued'
+      && policy.effective_from! <= day && day < policy.effective_to!);
+  }
 }
 
 /** Durable writes use a PostgreSQL row lock/CAS and append audit events in the same RPC transaction. */
@@ -125,5 +247,45 @@ export class SupabaseAssessmentRepository implements AssessmentRepository {
     const { data, error } = await this.client.from('assessments').select('*').eq('status', 'PLANNING').lt('updated_at', before).limit(100);
     if (error) throw new Error('Unable to recover assessments', { cause: error });
     return data ?? [];
+  }
+  async declinedUntil(canonicalDomain: string): Promise<string | null> {
+    const { data, error } = await this.client.rpc('declined_until', { p_domain: canonicalDomain });
+    if (error) throw new Error('Unable to read the reassessment window', { cause: error });
+    // Postgres prints the instant its own way; the caller compares instants, so it gets ISO.
+    return data ? new Date(data as string).toISOString() : null;
+  }
+  async policy(assessmentId: string): Promise<PolicyRecord | null> {
+    const { data, error } = await this.client.from('policies').select('*').eq('assessment_id', assessmentId).maybeSingle();
+    if (error) throw new Error('Unable to read policy', { cause: error });
+    return data && policyRow(data);
+  }
+  async policyById(id: string): Promise<PolicyRecord | null> {
+    const { data, error } = await this.client.from('policies').select('*').eq('id', id).maybeSingle();
+    if (error) throw new Error('Unable to read policy', { cause: error });
+    return data && policyRow(data);
+  }
+  async openPendingPolicy(open: PolicyOpen) {
+    const { data, error } = await this.client.rpc('open_pending_policy', { p_policy: open });
+    if (error || !data) throw new Error('Unable to open the policy', { cause: error });
+    const result = data as { created: boolean; changed: boolean; policy: PolicyRecord };
+    return { ...result, policy: policyRow(result.policy) };
+  }
+  async setPolicyCheckout(id: string, checkout: { session_id: string; url: string; expires_at: string }) {
+    const { data, error } = await this.client.rpc('set_policy_checkout', { p_id: id, p_session_id: checkout.session_id, p_url: checkout.url,
+      p_expires_at: checkout.expires_at });
+    if (error || !data) throw new Error('Unable to record the policy checkout', { cause: error });
+    return policyRow(data as PolicyRecord);
+  }
+  async issuePaidPolicy(id: string, paid: { issued_at: string; paid_session_id: string | null; subscription_id: string | null }) {
+    const { data, error } = await this.client.rpc('issue_paid_policy', { p_id: id, p_issued_at: paid.issued_at,
+      p_paid_session_id: paid.paid_session_id, p_subscription_id: paid.subscription_id });
+    if (error || !data) throw new Error('Unable to issue the policy', { cause: error });
+    const result = data as { issued: boolean; policy: PolicyRecord };
+    return { ...result, policy: policyRow(result.policy) };
+  }
+  async policyInForce(orgId: string, day: string) {
+    const { data, error } = await this.client.rpc('policy_in_force', { p_org_id: orgId, p_day: day });
+    if (error) throw new Error('Unable to read the organization\'s policies', { cause: error });
+    return data === true;
   }
 }

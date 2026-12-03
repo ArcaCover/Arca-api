@@ -1,5 +1,6 @@
 import Stripe from 'stripe';
-import { BillingUnavailable, type BillingProvider, type CustomerDetails, type ProviderCheckout, type ProviderEvent, type ProviderSubscription } from './billing.js';
+import { BillingUnavailable, POLICY_PREMIUM, type BillingProvider, type CustomerDetails, type PolicyCheckoutInput, type ProviderCheckout,
+  type ProviderEvent, type ProviderSubscription } from './billing.js';
 import { catalogIdsOf } from './plans.js';
 import type { PlanRecord } from './types.js';
 
@@ -17,6 +18,7 @@ export const CATALOG_PRODUCT_NAME = 'ARCA';
 export const lookupKeyOf = (planCode: string) => `arca_${planCode}`;
 // A checkout blocks the next one while it is open (DN-13 §6.2), so it lives one hour. Stripe accepts 30 minutes to 24 hours.
 const CHECKOUT_TTL_S = 60 * 60;
+const policyLimitLabel = (limit: number) => limit >= 1_000_000 ? `$${limit / 1_000_000}M` : `$${limit / 1000}K`;
 
 /** The SDK client, with the pinned version, two retries and a 10 s timeout (DN-13 §6.10). Tests pass their own `fetch`. */
 export function stripeClient(secretKey: string, options: { fetch?: typeof fetch; maxNetworkRetries?: number } = {}): Stripe {
@@ -70,7 +72,8 @@ export function subscriptionOf(subscription: Stripe.Subscription): ProviderSubsc
     status: subscription.status, priceId: price?.id ?? null, planCode: price?.metadata?.plan_code ?? null, interval: intervalOf(price?.recurring?.interval),
     currentPeriodStart: iso(item?.current_period_start), currentPeriodEnd: iso(item?.current_period_end),
     // A cancellation scheduled for the end of the period, however it was asked for (the flag, or a cancel_at date).
-    cancelAtPeriodEnd: subscription.cancel_at_period_end === true || subscription.cancel_at != null, livemode: subscription.livemode };
+    cancelAtPeriodEnd: subscription.cancel_at_period_end === true || subscription.cancel_at != null, livemode: subscription.livemode,
+    purpose: subscription.metadata?.purpose ?? null };
 }
 
 /**
@@ -88,12 +91,15 @@ export function providerEventOf(event: Stripe.Event): ProviderEvent {
     case 'checkout.session.async_payment_succeeded': case 'checkout.session.async_payment_failed': {
       const session = event.data.object;
       return { ...base, orgId: session.metadata?.org_id ?? session.client_reference_id ?? null, customerId: idOf(session.customer),
-        subscriptionId: idOf(session.subscription), checkoutSessionId: session.id };
+        subscriptionId: idOf(session.subscription), checkoutSessionId: session.id, purpose: session.metadata?.purpose ?? null,
+        policyId: session.metadata?.policy_id ?? null,
+        paid: session.payment_status === 'paid' || session.payment_status === 'no_payment_required' };
     }
     case 'customer.subscription.created': case 'customer.subscription.updated': case 'customer.subscription.deleted':
     case 'customer.subscription.paused': case 'customer.subscription.resumed': case 'customer.subscription.trial_will_end': {
       const subscription = event.data.object;
-      return { ...base, orgId: subscription.metadata?.org_id ?? null, customerId: idOf(subscription.customer), subscriptionId: subscription.id };
+      return { ...base, orgId: subscription.metadata?.org_id ?? null, customerId: idOf(subscription.customer), subscriptionId: subscription.id,
+        purpose: subscription.metadata?.purpose ?? null, policyId: subscription.metadata?.policy_id ?? null };
     }
     case 'invoice.paid': case 'invoice.payment_failed': case 'invoice.payment_action_required': {
       const invoice = event.data.object;
@@ -102,7 +108,9 @@ export function providerEventOf(event: Stripe.Event): ProviderEvent {
       const legacy = invoice as unknown as { subscription?: string | { id: string } | null; subscription_details?: { metadata?: Record<string, string> | null } };
       return { ...base, orgId: details?.metadata?.org_id ?? legacy.subscription_details?.metadata?.org_id ?? null, customerId: idOf(invoice.customer),
         subscriptionId: idOf(details?.subscription) ?? idOf(legacy.subscription),
-        amountCents: event.type === 'invoice.paid' ? invoice.amount_paid : invoice.amount_due, currency: invoice.currency };
+        amountCents: event.type === 'invoice.paid' ? invoice.amount_paid : invoice.amount_due, currency: invoice.currency,
+        purpose: details?.metadata?.purpose ?? legacy.subscription_details?.metadata?.purpose ?? null,
+        policyId: details?.metadata?.policy_id ?? legacy.subscription_details?.metadata?.policy_id ?? null };
     }
     case 'charge.refunded': {
       const charge = event.data.object;
@@ -309,7 +317,56 @@ export class StripeBillingProvider implements BillingProvider {
     const uiMode = session.ui_mode === 'embedded_page' ? 'embedded' as const : session.ui_mode === 'hosted_page' ? 'hosted' as const : null;
     return { sessionId: session.id, orgId: session.client_reference_id ?? session.metadata?.org_id ?? null, customerId: idOf(session.customer),
       subscriptionId: idOf(session.subscription), status, livemode: session.livemode, uiMode,
-      clientSecret: uiMode === 'embedded' ? session.client_secret ?? null : null };
+      clientSecret: uiMode === 'embedded' ? session.client_secret ?? null : null,
+      paid: session.payment_status === 'paid' || session.payment_status === 'no_payment_required' };
+  }
+
+  async createPolicyCheckout(input: PolicyCheckoutInput) {
+    const metadata = { purpose: POLICY_PREMIUM, org_id: input.orgId, policy_id: input.policyId, assessmentId: input.assessmentId,
+      scanId: input.scanId, limitAmount: String(input.limitAmount), paymentOption: input.paymentOption };
+    const name = `Arca professional liability policy, ${policyLimitLabel(input.limitAmount)} limit`;
+    const cents = (amount: number) => amount * 100;
+    const remainder = input.firstInstallmentAmount - input.installmentAmount;
+    const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] = input.paymentOption === 'annual'
+      ? [{ quantity: 1, price_data: { currency: 'usd', unit_amount: cents(input.totalAmount),
+        product_data: { name, metadata: { purpose: POLICY_PREMIUM } } } }]
+      : [{ quantity: 1, price_data: { currency: 'usd', unit_amount: cents(input.installmentAmount), recurring: { interval: 'month' },
+        product_data: { name: `${name}, monthly instalment`, metadata: { purpose: POLICY_PREMIUM } } } },
+      // The rounding remainder of the split, charged once with the first instalment, so the first payment is firstInstallmentAmount.
+      ...(remainder > 0 ? [{ quantity: 1, price_data: { currency: 'usd', unit_amount: cents(remainder),
+        product_data: { name: 'First instalment rounding', metadata: { purpose: POLICY_PREMIUM } } } }] : [])];
+    const session = await call(() => this.stripe.checkout.sessions.create({
+      mode: input.paymentOption === 'annual' ? 'payment' : 'subscription', customer: input.customerId, client_reference_id: input.orgId,
+      line_items: lineItems, metadata,
+      // What the payment creates carries the same purpose, so the webhook never mistakes it for the platform subscription.
+      ...(input.paymentOption === 'annual' ? { payment_intent_data: { metadata } } : { subscription_data: { metadata } }),
+      success_url: input.successUrl, cancel_url: input.cancelUrl,
+      billing_address_collection: input.prefilled ? 'auto' : 'required', customer_update: { name: 'auto', address: 'auto' },
+      // The same rules as the platform's Checkout (openSession): card only, ARCA as the seller, USD, no Link.
+      allowed_payment_method_types: ['card'], managed_payments: { enabled: false }, adaptive_pricing: { enabled: false },
+      wallet_options: { link: { display: 'never' } }, expires_at: Math.floor(this.now() / 1000) + CHECKOUT_TTL_S,
+    }, { idempotencyKey: `policy-checkout:${input.policyId}:${input.paymentOption}:${input.limitAmount}:${Math.floor(this.now() / 60_000)}`
+      + (input.after ? `:${input.after}` : '') }));
+    if (session.status !== 'open') throw new Error(`Stripe returned a checkout session that is ${session.status}, not open`);
+    if (!session.url) throw new Error('Stripe returned a checkout session without a URL');
+    return { sessionId: session.id, url: session.url, expiresAt: iso(session.expires_at)! };
+  }
+
+  /**
+   * A monthly policy pays exactly its instalments: its subscription moves under a schedule whose one phase lasts that many months and
+   * then cancels. A subscription already under a schedule was limited before (Stripe retries webhooks), and is left as it is.
+   */
+  async limitPolicySubscription(subscriptionId: string, installments: number) {
+    const subscription = await call(() => this.stripe.subscriptions.retrieve(subscriptionId));
+    if (subscription.schedule) return;
+    const schedule = await call(() => this.stripe.subscriptionSchedules.create({ from_subscription: subscriptionId },
+      { idempotencyKey: `policy-schedule:${subscriptionId}` }));
+    const phase = schedule.phases[0];
+    if (!phase) throw new Error(`Stripe returned a schedule without a phase for ${subscriptionId}`);
+    await call(() => this.stripe.subscriptionSchedules.update(schedule.id, { end_behavior: 'cancel',
+      phases: [{ start_date: phase.start_date, duration: { interval: 'month', interval_count: installments },
+        items: phase.items.map(item => ({ price: typeof item.price === 'string' ? item.price : item.price.id, quantity: item.quantity ?? 1 })) }],
+    }, { idempotencyKey: `policy-schedule-limit:${schedule.id}:${installments}` }));
   }
 
   async parseWebhook(raw: string | Uint8Array, signature: string | undefined) {

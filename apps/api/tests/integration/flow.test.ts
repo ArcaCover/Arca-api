@@ -187,7 +187,7 @@ describe('asynchronous scan API', () => {
     const { app } = createApp({ domainResolver, repository: new InMemoryRepository(), pipeline: { run: vi.fn() }, sessionSecret: secret, corsOrigins: [], clientIp: () => '127.0.0.1' });
     const document = await (await app.request('/openapi.json')).json();
     expect(Object.keys(document.paths).sort()).toEqual(['/assessment/{assessmentId}', '/assessment/{assessmentId}/answers/{questionId}',
-      '/assessment/{assessmentId}/complete', '/assessment/{assessmentId}/report.pdf', '/assessment/{assessmentId}/result', '/scan',
+      '/assessment/{assessmentId}/complete', '/assessment/{assessmentId}/policy', '/assessment/{assessmentId}/report.pdf', '/assessment/{assessmentId}/result', '/scan',
       '/scan/{scanId}', '/scan/{scanId}/assessment', '/scan/{scanId}/report.pdf']);
     expect(document.paths['/scan/{scanId}/report.pdf'].get.security).toEqual([{ sessionToken: [] }]);
     expect(document.paths['/assessment/{assessmentId}/report.pdf'].get.security).toEqual([{ sessionToken: [] }]);

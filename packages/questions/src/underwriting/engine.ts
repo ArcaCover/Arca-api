@@ -311,14 +311,64 @@ export function premium(config: UnderwritingConfig, input: PremiumInput) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Payment plans (config 1.3.0)
+
+export type PaymentTerms = NonNullable<UnderwritingConfig['payment']>;
+export type PaymentPlan = {
+  id: 'annual' | 'monthly'; totalAmount: number; installmentCount: number;
+  /** The regular instalment. */
+  installmentAmount: number;
+  /** The first instalment: the regular one plus what the rounding left over, so the last one never looks different. */
+  firstInstallmentAmount: number;
+  savingsAmount: number;
+};
+
+/**
+ * Whole dollars, half up. A product such as 1234.5 can come out of floating point as 1234.4999999, and a plain Math.round
+ * would then round it down: fixing six decimals first makes the result depend on the amount, not on its binary form.
+ */
+export function roundDollars(value: number): number {
+  return Math.round(Number(value.toFixed(6)));
+}
+
+/**
+ * Splits a total into `count` whole-dollar instalments that add up to it exactly. The remainder of the division goes on the
+ * first instalment: [first, regular, regular, …]. When the total divides evenly, the first equals the regular one.
+ */
+export function splitInstallments(total: number, count: number): { first: number; regular: number } {
+  if (!Number.isInteger(total) || !Number.isInteger(count) || count < 1) throw new Error(`Cannot split ${total} into ${count} instalments`);
+  const regular = Math.floor(total / count);
+  return { first: regular + (total - regular * count), regular };
+}
+
+/** The two ways to pay one limit's annual premium. Deterministic: the same premium and terms give the same plans. */
+export function paymentPlans(annualPremium: number, terms: PaymentTerms): PaymentPlan[] {
+  const annual = roundDollars(annualPremium * (1 - terms.annual_discount_pct));
+  const monthly = roundDollars(annualPremium * (1 + terms.installment_surcharge_pct));
+  const split = splitInstallments(monthly, terms.installment_count);
+  return [
+    { id: 'annual', totalAmount: annual, installmentCount: 1, installmentAmount: annual, firstInstallmentAmount: annual,
+      savingsAmount: Math.max(0, annualPremium - annual) },
+    { id: 'monthly', totalAmount: monthly, installmentCount: terms.installment_count, installmentAmount: split.regular,
+      firstInstallmentAmount: split.first, savingsAmount: 0 },
+  ];
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The result (§10–§15)
 
 type AskedQuestion = NonNullable<UnderwritingResult['audit']>['questionsAsked'][number];
 export type ScoreInput = {
   config: UnderwritingConfig; layer1: Layer1Result; answers: Answers; assessmentId: string; completedAt: string;
   bookingUrl: string; completed?: boolean;
+  /**
+   * Whether this deployment can issue policies (BINDING_ENABLED). False leaves `paymentOptions` out of every limit and changes
+   * nothing else of the quote. An operational switch of the server, not of the config: the frozen config never decides it.
+   */
+  binding?: boolean;
 };
-export function scoreUnderwriting({ config, layer1, answers: given, assessmentId, completedAt, bookingUrl, completed = true }: ScoreInput): UnderwritingResult {
+export function scoreUnderwriting({ config, layer1, answers: given, assessmentId, completedAt, bookingUrl, completed = true,
+  binding = true }: ScoreInput): UnderwritingResult {
   const facts = layer1Facts(layer1, config);
   const { selection, answers } = reconcile(config, facts, given);
   const classification = classify(config, facts, answers);
@@ -422,14 +472,20 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
     const lost = best.points! - a.pointsApplied;
     if (lost <= 0) return [];
     const entry = bankEntry(a.id, facts);
-    return [{ id: a.id, lost, category: question.category, why: a.questionTextAsAsked, what: entry.options[best.id] ?? best.id }];
+    return [{ id: a.id, lost, category: question.category, why: a.questionTextAsAsked, what: entry.options[best.id] ?? best.id,
+      improvement: entry.improvement ?? null }];
   }).sort((x, y) => y.lost - x.lost || x.id.localeCompare(y.id));
-  const actionPlan = losses.flatMap(loss => {
+  // Only a practice the firm can improve becomes a step of the action plan or a condition of a quote, worded as the
+  // improvement: never the question with its best answer, and never a question about the firm's history, which would read
+  // as an accusation and cannot be fixed within a deadline anyway (bank.ts, `improvement`).
+  const improvable = losses.flatMap(loss => loss.improvement ? [{ ...loss, improvement: loss.improvement }] : []);
+  const actionPlan = improvable.flatMap(loss => {
     const category = categories.find(c => c.key === CATEGORY_KEY[loss.category])!;
     const gain = round2(Math.min(loss.lost, category.max - category.score));
     // Every answer that lost points is a step, even where Layer 1 already fills the category: pointsGain is what the score
     // would gain (0 there), and the practice is still the better one.
-    return [{ id: `improve:${loss.id}`, domain: CATEGORY_KEY[loss.category], title: loss.why, detail: `Next step: ${loss.what}.`, pointsGain: Math.max(0, gain) }];
+    return [{ id: `improve:${loss.id}`, domain: CATEGORY_KEY[loss.category], title: loss.improvement.title, detail: loss.improvement.detail,
+      pointsGain: Math.max(0, gain) }];
   });
 
   let outcome: UnderwritingResult['outcome'];
@@ -441,13 +497,19 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
       primary, score, confidence: level as 'HIGH' | 'MEDIUM', limit, state: facts.state });
     const limits = Object.keys(config.pricing.limit_factors).map(Number).sort((a, b) => a - b);
     outcome = { type: 'quote', quote: { currency: 'USD', indicative: true, defaultLimit: config.pricing.default_limit,
-      limits: limits.map(limit => ({ limit, annualPremium: priceFor(limit).annualPremium })),
+      limits: limits.map(limit => {
+        const annualPremium = priceFor(limit).annualPremium;
+        // Only a config with payment terms offers plans (a 1.1.0 quote keeps the shape it had), and only where binding is on.
+        return config.payment && binding ? { limit, annualPremium, paymentOptions: paymentPlans(annualPremium, config.payment) } : { limit, annualPremium };
+      }),
       buildUp: priceFor(config.pricing.default_limit).buildUp,
-      conditions: decision.kind === 'CONDITIONS' ? losses.slice(0, config.conditions.max).map(loss => ({
-        what: loss.what, why: loss.why, dueDays: config.conditions.due_days, fromQuestion: loss.id })) : [] } };
+      // What keeps this rate: the biggest improvements, the same wording as the action plan.
+      conditions: decision.kind === 'CONDITIONS' ? improvable.slice(0, config.conditions.max).map(loss => ({
+        what: loss.improvement.title, why: loss.improvement.detail, dueDays: config.conditions.due_days, fromQuestion: loss.id })) : [] } };
   } else if (decision.kind === 'DECLINE') {
     outcome = { type: 'declined', declined: { bookingUrl, reassessAfterDays: config.decline_reassess_days,
-      message: `We can’t offer coverage on these answers today. The steps below show what would change that, and you can reassess in ${config.decline_reassess_days} days.` } };
+      // Says nothing of what weighed against the firm: no rule, no answer, no score. The improvements below it are the way forward.
+      message: `We can’t offer coverage based on this assessment. The improvements below are what would change the result. You can run a new assessment in ${config.decline_reassess_days} days.` } };
   } else {
     const isSenior = decision.kind === 'REFERRAL_SENIOR';
     outcome = { type: 'schedule', schedule: { bookingUrl, withWhom: isSenior ? 'senior underwriter' : 'underwriter',
@@ -501,4 +563,11 @@ function summary(s: { facts: Layer1Facts; profile: Profile; score: number; level
 /** What the firm receives: the record without the underwriter's audit and summary. */
 export function publicResult(result: UnderwritingResult): UnderwritingResult {
   return { ...result, audit: null, underwriterSummary: null };
+}
+
+/** The result without payment plans: what a deployment with binding off shows, whatever was stored when it was completed. */
+export function withoutPaymentOptions(result: UnderwritingResult): UnderwritingResult {
+  if (result.outcome.type !== 'quote') return result;
+  const limits = result.outcome.quote.limits.map(({ paymentOptions: _plans, ...limit }) => limit);
+  return { ...result, outcome: { ...result.outcome, quote: { ...result.outcome.quote, limits } } };
 }

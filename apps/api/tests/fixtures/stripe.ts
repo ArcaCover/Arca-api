@@ -53,6 +53,7 @@ export function fakeStripe(options: { now?: () => number; livemode?: boolean } =
     customer: taxId.customer, type: taxId.type, value: taxId.value, country: 'US', livemode, created: now() }) satisfies DeepPartial<Stripe.TaxId>;
   const sessions = new Map<string, CheckoutFixture>();
   const subscriptions = new Map<string, SubscriptionFixture>();
+  const schedules = new Map<string, { id: string; subscription: string; end_behavior: unknown; phases: unknown[] }>();
   const prices = new Map<string, PriceFixture>();
   const products = new Map<string, DeepPartial<Stripe.Product> & { id: string }>();
   const events: Array<DeepPartial<Stripe.Event> & { id: string; type: string; created: number }> = [];
@@ -78,7 +79,8 @@ export function fakeStripe(options: { now?: () => number; livemode?: boolean } =
     const metadata = (form.metadata ?? {}) as Record<string, string>;
     // An embedded session (DN-13 §19) lives in the merchant's page: no URL, a client secret for Stripe.js, and a return URL.
     const embedded = form.ui_mode === 'embedded_page';
-    return { id, object: 'checkout.session', mode: 'subscription', status: 'open', livemode, customer: form.customer as string,
+    return { id, object: 'checkout.session', mode: (form.mode as 'payment' | 'subscription' | undefined) ?? 'subscription', status: 'open',
+      livemode, customer: form.customer as string,
       client_reference_id: (form.client_reference_id as string | undefined) ?? null, metadata, subscription: null,
       ui_mode: embedded ? 'embedded_page' : 'hosted_page',
       success_url: (form.success_url as string | undefined) ?? null, cancel_url: (form.cancel_url as string | undefined) ?? null,
@@ -131,9 +133,10 @@ export function fakeStripe(options: { now?: () => number; livemode?: boolean } =
     if (parts[0] === 'checkout' && parts[1] === 'sessions') {
       if (method === 'POST' && parts.length === 2) {
         if (!customers.has(form.customer as string)) return missing('customer', String(form.customer));
-        const items = (form.line_items ?? {}) as Record<string, { price: string }>;
+        const items = (form.line_items ?? {}) as Record<string, { price?: string; price_data?: { unit_amount?: string } }>;
         const price = items['0']?.price;
-        if (!price || !priceOf(price)) return missing('price', String(price));
+        // A catalog price must exist; an ad-hoc price (price_data, a policy's premium) needs an amount.
+        if (price === undefined ? !items['0']?.price_data?.unit_amount : !priceOf(price)) return missing('price', String(price));
         // Like the test account of the first real run (DN-13 §18.10): Managed Payments is on by default, and Stripe refuses a
         // payment method list on a session that does not turn it off.
         if (form.allowed_payment_method_types !== undefined && (form.managed_payments as { enabled?: string } | undefined)?.enabled !== 'false') {
@@ -169,6 +172,27 @@ export function fakeStripe(options: { now?: () => number; livemode?: boolean } =
       const id = randomId('bps');
       return ok({ id, object: 'billing_portal.session', customer: form.customer as string, return_url: form.return_url as string, livemode,
         url: `https://billing.stripe.com/p/session/${id}`, created: now() } satisfies DeepPartial<Stripe.BillingPortal.Session>);
+    }
+    if (parts[0] === 'subscription_schedules') {
+      if (method === 'POST' && parts.length === 1) {
+        const subscription = subscriptions.get(form.from_subscription as string);
+        if (!subscription) return missing('subscription', String(form.from_subscription));
+        if (subscription.schedule) return stripeError(400, 'invalid_request_error', 'You cannot migrate a subscription that is already attached to a schedule.');
+        const item = subscription.items!.data![0]!;
+        const schedule = { id: randomId('sub_sched'), object: 'subscription_schedule', subscription: subscription.id, end_behavior: 'release',
+          phases: [{ start_date: item.current_period_start, end_date: item.current_period_end,
+            items: [{ price: (item.price as { id: string }).id, quantity: 1 }] }] };
+        schedules.set(schedule.id, schedule);
+        (subscription as { schedule?: string }).schedule = schedule.id;
+        return ok(schedule);
+      }
+      const schedule = schedules.get(parts[1]!);
+      if (!schedule) return missing('subscription_schedule', parts[1]!);
+      if (method === 'GET') return ok(schedule);
+      if (method === 'POST') {
+        Object.assign(schedule, { end_behavior: form.end_behavior ?? schedule.end_behavior, phases: Object.values((form.phases ?? {}) as Record<string, unknown>) });
+        return ok(schedule);
+      }
     }
     if (parts[0] === 'subscriptions' && parts[1]) {
       const subscription = subscriptions.get(parts[1]);
@@ -296,9 +320,17 @@ export function fakeStripe(options: { now?: () => number; livemode?: boolean } =
       if (!session) throw new Error(`No checkout session ${sessionId}`);
       const form = calls.find(call => call.method === 'POST' && call.path === '/v1/checkout/sessions'
         && (call.form.client_reference_id as string | undefined) === session.client_reference_id)?.form;
-      const priceId = ((form?.line_items ?? {}) as Record<string, { price: string }>)['0']!.price;
+      if (session.mode === 'payment') {
+        Object.assign(session, { status: 'complete', payment_status: status === 'active' ? 'paid' : 'unpaid' });
+        return null as unknown as SubscriptionFixture;
+      }
+      const first = ((form?.line_items ?? {}) as Record<string, { price?: string; price_data?: { unit_amount: string } }>)['0']!;
+      const price: PriceFixture = first.price ? priceOf(first.price)! : { id: randomId('price'), object: 'price', active: true, product: 'policy',
+        lookup_key: null, unit_amount: Number(first.price_data!.unit_amount), currency: 'usd', type: 'recurring', livemode, created: now(),
+        recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' }, metadata: {} };
+      if (!first.price) prices.set(price.id, price);
       const subscriptionMetadata = ((form?.subscription_data ?? {}) as { metadata?: Record<string, string> }).metadata ?? {};
-      const subscription = subscriptionObject(randomId('sub'), { customer: session.customer as string, price: priceOf(priceId)!,
+      const subscription = subscriptionObject(randomId('sub'), { customer: session.customer as string, price,
         metadata: subscriptionMetadata, status });
       subscriptions.set(subscription.id, subscription);
       Object.assign(session, { status: 'complete', subscription: subscription.id, payment_status: status === 'active' ? 'paid' : 'unpaid' });

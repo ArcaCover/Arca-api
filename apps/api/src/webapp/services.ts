@@ -1,4 +1,5 @@
-import type { AssessmentRepository } from '../assessment/repository.js';
+import { newYorkDay, type AssessmentRepository } from '../assessment/repository.js';
+import { PolicyPaymentsService } from './policy-payments.js';
 import type { ScanRepository } from '../repositories/types.js';
 import { AccountService } from './accounts.js';
 import { ActionPlanService } from './action-plan.js';
@@ -42,6 +43,8 @@ export type WebappServices = {
   billing: BillingService;
   actionPlan: ActionPlanService;
   admin: AdminService;
+  /** The payment of policies (Prompt 21), on the same provider and webhook as the platform subscription. */
+  policies: PolicyPaymentsService;
   /** What the webapp was built on: its store, the scans and assessments it claims, the billing provider. */
   readonly deps: Readonly<WebappDeps>;
   /**
@@ -61,7 +64,9 @@ export function composeWebapp(deps: WebappDeps, options: { auditAsSystem?: boole
   let accounts: AccountService;
   let memberships: MembershipService;
   const ensureProfile = (user: Parameters<AccountService['ensureProfile']>[0]) => accounts.ensureProfile(user);
-  const access = new OrgAccess({ orgs: repo, members: repo, admins: repo, ensureProfile });
+  // A policy in force lets its organization in (Prompt 21), on the day of New York, the day a policy starts and ends.
+  const policyInForce = (orgId: string) => deps.assessments.policyInForce(orgId, newYorkDay(clock()));
+  const access = new OrgAccess({ orgs: repo, members: repo, admins: repo, ensureProfile, policyInForce });
   const actionPlan = new ActionPlanService({ access, actions: repo, analyses: repo, members: repo, profiles: repo, audit,
     scans: deps.scans, assessments: deps.assessments, clock });
   const auditNames = new AuditNames({ profiles: repo, orgs: repo, scans: deps.scans, actionPlan });
@@ -72,10 +77,12 @@ export function composeWebapp(deps: WebappDeps, options: { auditAsSystem?: boole
     enrollableInvitation: token => memberships.enrollableInvitation(token), authAdmin: deps.authAdmin, clock });
   memberships = new MembershipService({ access, members: repo, invitations: repo, orgs: repo, profiles: repo, organizations,
     ensureProfile, audit, notifier: deps.notifier ?? NO_INVITATION_NOTIFIER, appBaseUrl: deps.appBaseUrl, clock });
-  const billing = new BillingService({ access, orgs: repo, store: repo, plans: repo, audit, organizations, provider: deps.billing,
+  const policies = new PolicyPaymentsService({ provider: deps.billing, store: repo, orgs: repo, analyses: repo, policies: deps.assessments,
     appBaseUrl: deps.appBaseUrl, clock });
+  const billing = new BillingService({ access, orgs: repo, store: repo, plans: repo, audit, organizations, provider: deps.billing,
+    appBaseUrl: deps.appBaseUrl, clock, policies: () => policies });
   const admin = new AdminService({ access, orgs: repo, members: repo, analyses: repo, deletions: repo, subscriptions: repo, plans: repo,
     auditLog: repo, audit, auditNames, memberships, actionPlan, billing, provider: deps.billing, clock });
-  return { access, accounts, organizations, memberships, billing, actionPlan, admin, deps,
+  return { access, accounts, organizations, memberships, billing, actionPlan, admin, policies, deps,
     asSystem: () => composeWebapp({ ...deps, notifier: undefined }, { auditAsSystem: true }) };
 }
