@@ -172,8 +172,9 @@ describe('schemas', () => {
     expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill }).success).toBe(true);
     expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill: { ...prefill,
       firmName: 'Smith Law', state: 'FL', attorneyCount: 5, attorneyCountSource: 'assessment' } }).success).toBe(true);
-    // Since 0.7.0 the prefill always travels, every field present (null when unknown).
-    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z' }).success).toBe(false);
+    // Optional, so a front on 0.7.0 still reads a back that sends none; when it travels, every field is present (null when unknown).
+    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z' }).success).toBe(true);
+    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill: { firmName: null } }).success).toBe(false);
     expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill: { ...prefill,
       attorneyCount: 501 } }).success).toBe(false);
     expect(UrlResponse.safeParse({ url: 'http://localhost:3000/app/billing/mock-success' }).success).toBe(true);

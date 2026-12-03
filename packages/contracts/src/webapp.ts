@@ -284,7 +284,9 @@ export const ClaimPrefill = z.object({
    */
   attorneyCountSource: z.enum(['assessment', 'estimate']).nullable(),
 }).strict();
-export const ClaimResponse = z.object({ claimId: z.string().min(1), email: z.string().email(), expiresAt: timestamp, prefill: ClaimPrefill }).strict();
+// `prefill` is optional (0.7.0): the front ships first and must keep reading a back that does not send it yet. This back always does.
+export const ClaimResponse = z.object({ claimId: z.string().min(1), email: z.string().email(), expiresAt: timestamp,
+  prefill: ClaimPrefill.optional() }).strict();
 export const OrgProfileInput = z.object({
   contactName: z.string().trim().min(1).max(120),
   contactRole: z.enum(ORG_CONTACT_ROLES),
