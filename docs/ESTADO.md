@@ -4,7 +4,7 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
 
 ## Dónde está el trabajo
 
-- Rama `claude/compassionate-ptolemy-4y2g91` (sobre `main`, que ya tiene el PR #51 de pólizas). PR: ver abajo.
+- Rama `claude/compassionate-ptolemy-4y2g91` (sobre `main`, que ya tiene el PR #51 de pólizas). PR ArcaCover/Arca-back#52.
 
 ## Hecho
 
