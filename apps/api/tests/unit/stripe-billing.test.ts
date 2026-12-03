@@ -127,7 +127,7 @@ describe('StripeBillingProvider', () => {
       // No page of its own: Stripe gives it no URL, and its client secret is read back with the session.
       expect(stripe.sessions.get(checkout.sessionId)).toMatchObject({ ui_mode: 'embedded_page', url: null });
       expect(await provider.checkoutState(checkout.sessionId)).toEqual({ sessionId: checkout.sessionId, orgId: ORG, customerId, subscriptionId: null,
-        status: 'open', livemode: false, uiMode: 'embedded', clientSecret: checkout.clientSecret });
+        status: 'open', livemode: false, uiMode: 'embedded', clientSecret: checkout.clientSecret, paid: false });
       // The same request in the same minute is the same session; a hosted one in that minute is another.
       expect(await provider.createEmbeddedCheckout({ orgId: ORG, customerId, plan, returnUrl: RETURN, prefilled: true })).toEqual(checkout);
       // Without an address on the customer, Checkout asks for it, as the hosted page always did.
@@ -147,7 +147,7 @@ describe('StripeBillingProvider', () => {
     const { customerId } = await provider.ensureCustomer({ orgId: ORG, name: 'Smith & Co', email: 'owner@firm.com' });
     const open = await provider.createCheckout({ orgId: ORG, customerId, plan, successUrl: 's', cancelUrl: 'c' });
     expect(await provider.checkoutState(open.sessionId)).toEqual({ sessionId: open.sessionId, orgId: ORG, customerId, subscriptionId: null,
-      status: 'open', livemode: false, uiMode: 'hosted', clientSecret: null });
+      status: 'open', livemode: false, uiMode: 'hosted', clientSecret: null, paid: false });
     expect(await provider.expireCheckout(open.sessionId)).toBe('expired');
     expect(stripe.sessions.get(open.sessionId)!.status).toBe('expired');
     const paid = await provider.createCheckout({ orgId: ORG, customerId, plan: { ...plan, code: 'monthly2' }, successUrl: 's', cancelUrl: 'c' });
@@ -176,7 +176,7 @@ describe('StripeBillingProvider', () => {
     stripe.setSubscription(subscription.id, { cancel_at_period_end: true });
     const item = subscription.items!.data![0]!;
     expect(await provider.subscriptionState(subscription.id)).toEqual({ subscriptionId: subscription.id, customerId: 'cus_1', orgId: ORG,
-      status: 'past_due', priceId: price.id, planCode: 'monthly', interval: 'month', cancelAtPeriodEnd: true, livemode: false,
+      status: 'past_due', priceId: price.id, planCode: 'monthly', interval: 'month', cancelAtPeriodEnd: true, livemode: false, purpose: null,
       currentPeriodStart: new Date(item.current_period_start! * 1000).toISOString(),
       currentPeriodEnd: new Date(item.current_period_end! * 1000).toISOString() });
     expect(await provider.subscriptionState('sub_unknown')).toBeNull();

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { CompleteRequest, IssuePolicyRequest, isUnderwritingResult, PolicyConflictResponse, SaveAnswerRequest, StartedAssessmentResponse } from '@arca/contracts';
+import { CompleteRequest, IssuePolicyRequest, isUnderwritingResult, PolicyCheckoutResponse, PolicyConflictResponse, SaveAnswerRequest, StartedAssessmentResponse } from '@arca/contracts';
 import { verifySessionToken } from '../auth/session-token.js';
 import type { ScanRepository } from '../repositories/types.js';
 import type { AssessmentRepository } from './repository.js';
@@ -77,13 +77,16 @@ export function assessmentRoutes(deps: { scans: ScanRepository; repository: Asse
     return c.json(await deps.service.complete(c.req.param('assessmentId')));
   });
   app.get('/assessment/:assessmentId/result', async c => c.json(await deps.service.result(c.req.param('assessmentId'))));
-  // Issues the policy of a quote: 201 when issued now, 200 when the same request already issued it, 409 with the policy when
-  // it was issued with another limit or plan. The amounts are the server's, recomputed from the frozen config.
+  // Opens the payment of a quote's policy (Prompt 21): 201 when the pending policy is created now, 200 for the same request again
+  // (its open session, or the issued policy with no session), 409 pre_checkout_required before the pre-checkout, 409 policy_exists
+  // when it was issued with another limit or plan. The policy is issued when the payment is confirmed, never here.
   app.post('/assessment/:assessmentId/policy', async c => {
     const body = IssuePolicyRequest.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: 'invalid_request', message: 'Provide limitAmount and a paymentOption of annual or monthly' }, 400);
-    const { created, policy } = await deps.service.issuePolicy(c.req.param('assessmentId'), body.data);
-    return c.json(policy, created ? 201 : 200);
+    // The payer is the person the scan belongs to: the email of its session, the one the pre-checkout's claim matched.
+    const session = await claims(c.req.header('Authorization'));
+    const { created, checkoutUrl, policy } = await deps.service.checkoutPolicy(c.req.param('assessmentId'), body.data, session!.email);
+    return c.json(PolicyCheckoutResponse.parse({ policyId: policy.policyId, status: policy.status, checkoutUrl, policy }), created ? 201 : 200);
   });
   app.get('/assessment/:assessmentId/policy', async c => c.json(await deps.service.policy(c.req.param('assessmentId'))));
   app.get('/assessment/:assessmentId/report.pdf', async c => {

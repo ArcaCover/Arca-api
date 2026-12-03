@@ -1,8 +1,9 @@
 import { can, hasPaidAccess, type BillingView, type EmbeddedCheckoutResponse, type OrgView, type PlanView } from '@arca/contracts';
 import type { AuditTrail } from './audit-trail.js';
 import type { AppUser } from './auth.js';
-import { BillingUnavailable, type BillingEvent, type BillingProvider, type CustomerDetails, type ProviderEvent,
+import { BillingUnavailable, POLICY_PREMIUM, type BillingEvent, type BillingProvider, type CustomerDetails, type ProviderEvent,
   type ProviderSubscription } from './billing.js';
+import type { PolicyPaymentsService } from './policy-payments.js';
 import { AFTER_APPLY, AUDITED_EVENTS, HANDLED_EVENT_TYPES, KeyedQueue, SUBSCRIPTION_EVENTS, WebhookRejected, billingStatusFor, type CheckoutToSync, type ReconcileReport,
   type WebhookOutcome } from './billing-events.js';
 import { asUuid, iso, planView, timestampOf, type Clock } from './common.js';
@@ -26,10 +27,31 @@ export async function orUnavailable<T>(work: Promise<T>): Promise<T> {
  * Who the organization's Stripe customer is: the firm's legal name, phone, address and EIN when it gave its profile, so Checkout asks
  * none of it again (DN-13 §19); otherwise its name, as before. The email is always the payer's, the one Checkout shows.
  */
-const customerDetails = (org: OrganizationRecord, payer: AppUser, profile: OrgProfileRecord | null): CustomerDetails => profile
+const customerDetails = (org: OrganizationRecord, payer: Pick<AppUser, 'email'>, profile: OrgProfileRecord | null): CustomerDetails => profile
   ? { orgId: org.id, name: profile.legal_name, email: payer.email, phone: profile.contact_phone, ein: profile.ein,
     address: { line1: profile.address_line1, city: profile.address_city, state: profile.address_state, postalCode: profile.address_postal_code } }
   : { orgId: org.id, name: org.name, email: payer.email };
+/**
+ * The organization's Stripe customer: the one stored, brought up to the firm profile when there is one (DN-13 §19), or a new one made
+ * from it; without a profile, a new one named after the organization, with the payer's email. Shared by the platform's Checkout and
+ * the payment of a policy (Prompt 21), so an organization is one customer whatever it pays for.
+ */
+export async function organizationCustomer(deps: { provider: BillingProvider; store: Pick<BillingRepository, 'getBillingCustomer' | 'addBillingCustomer'>;
+  orgs: Pick<OrganizationsRepository, 'getOrgProfile'>; clock: Clock }, org: OrganizationRecord, payer: Pick<AppUser, 'email'>)
+  : Promise<{ customerId: string; prefilled: boolean }> {
+  const profile = await deps.orgs.getOrgProfile(org.id);
+  const details = customerDetails(org, payer, profile);
+  // With the profile the customer holds the billing address, so Checkout need not ask for it.
+  const prefilled = profile !== null;
+  const stored = await deps.store.getBillingCustomer(org.id);
+  if (stored) {
+    if (profile) await orUnavailable(deps.provider.updateCustomer(stored.customer_id, details));
+    return { customerId: stored.customer_id, prefilled };
+  }
+  const { customerId } = await orUnavailable(deps.provider.ensureCustomer(details));
+  return { customerId: (await deps.store.addBillingCustomer({ org_id: org.id, customer_id: customerId,
+    livemode: deps.provider.mode === 'live', created_at: timestampOf(deps.clock) })).customer_id, prefilled };
+}
 /** A Checkout session the organization may be sent to: Stripe's page (hosted) or the client secret ARCA's page mounts (embedded). */
 type OpenCheckout = { sessionId: string; url: string | null; clientSecret: string | null };
 
@@ -49,6 +71,11 @@ export type BillingDeps = {
   /** Where Checkout and the portal send the payer back: the front's origin, with no trailing slash needed. */
   appBaseUrl: string;
   clock: Clock;
+  /**
+   * The payment of policies (Prompt 21). Its events carry `purpose: policy_premium` and go there: they never move the organization's
+   * platform subscription. Read when an event arrives, so it can be wired after the service is built.
+   */
+  policies?: () => Pick<PolicyPaymentsService, 'handleEvent'> | null;
 };
 
 /**
@@ -161,6 +188,8 @@ export class BillingService {
       report.checked++;
       try {
         const subscription = await this.deps.provider.subscriptionState(subscriptionId);
+        // A monthly policy's subscription pays a premium, not the platform: the reconciliation leaves it alone.
+        if (subscription?.purpose === POLICY_PREMIUM) continue;
         const org = subscription && await this.organizationOf({ orgId: subscription.orgId, customerId: subscription.customerId });
         if (!subscription || !org) {
           console.warn(`[billing] reconcile: subscription ${subscriptionId} names no organization of this back`);
@@ -299,26 +328,16 @@ export class BillingService {
     return null;
   }
 
-  /**
-   * The organization's Stripe customer: the one stored, brought up to the firm profile when there is one (DN-13 §19), or a new one
-   * made from it; without a profile, a new one named after the organization, with the payer's email, as before.
-   */
-  private async billingCustomer(org: OrganizationRecord, payer: AppUser): Promise<{ customerId: string; prefilled: boolean }> {
-    const profile = await this.deps.orgs.getOrgProfile(org.id);
-    const details = customerDetails(org, payer, profile);
-    // With the profile the customer holds the billing address, so Checkout need not ask for it.
-    const prefilled = profile !== null;
-    const stored = await this.deps.store.getBillingCustomer(org.id);
-    if (stored) {
-      if (profile) await orUnavailable(this.deps.provider.updateCustomer(stored.customer_id, details));
-      return { customerId: stored.customer_id, prefilled };
-    }
-    const { customerId } = await orUnavailable(this.deps.provider.ensureCustomer(details));
-    return { customerId: (await this.deps.store.addBillingCustomer({ org_id: org.id, customer_id: customerId,
-      livemode: this.deps.provider.mode === 'live', created_at: this.timestamp() })).customer_id, prefilled };
+  private billingCustomer(org: OrganizationRecord, payer: AppUser): Promise<{ customerId: string; prefilled: boolean }> {
+    return organizationCustomer(this.deps, org, payer);
   }
 
   private async handle(event: ProviderEvent): Promise<WebhookOutcome> {
+    // A policy's payment, or the subscription of a monthly policy: never the organization's platform subscription.
+    if (event.purpose === POLICY_PREMIUM) {
+      const policies = this.deps.policies?.() ?? null;
+      return policies ? policies.handleEvent(event) : 'ignored';
+    }
     if (!HANDLED_EVENT_TYPES.has(event.type)) return 'ignored';
     const store = this.deps.store;
     // A duplicate does not even read Stripe; apply_billing_state checks again in its transaction.

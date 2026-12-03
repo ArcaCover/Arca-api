@@ -250,7 +250,9 @@ export function createApp(deps: AppDeps) {
     planningTimeoutMs: deps.assessmentPlanningTimeoutMs, maxWritesPerMinute: deps.assessmentMaxWritesPerMinute,
     engine: deps.assessmentEngine ?? 'demo',
     // The debug modes keep the underwriter's audit in the result, for the State panel; production never sends it to a firm.
-    underwriting: { bookingUrl: deps.underwritingBookingUrl, exposeAudit: !!debug, binding: deps.bindingEnabled ?? false } });
+    underwriting: { bookingUrl: deps.underwritingBookingUrl, exposeAudit: !!debug, binding: deps.bindingEnabled ?? false },
+    // A policy is paid on the webapp's payment provider: where no webapp is built, none can be bought.
+    payments: deps.webapp?.services.policies });
   app.route('/', assessmentRoutes({ scans: deps.repository, repository: assessmentRepository, service: assessments, sessionSecret: deps.sessionSecret,
     renderReport: deps.renderReport, reportFault: debug ? scanId => debug.reportFault(scanId) : undefined }));
   // The webapp's own limits (DN-13 §7.4), which the debug reset forgets with the scan limiter's.

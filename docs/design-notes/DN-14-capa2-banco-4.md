@@ -199,3 +199,38 @@ Fecha: 2026-12-02. Rama `claude/zen-babbage-uyygjs`.
   El bloqueo es por dominio, cualquiera que sea el email. Los escenarios de debug inyectados no lo consultan. Si la ventana
   no se puede leer (migración sin aplicar, base caída), el scan sigue y queda una línea `[reassessment]` en el log: una
   ventana sin hacer cumplir es menos daño que un embudo que rechaza a todas las firmas.
+
+## 8. La compra de la póliza pasa por el pago (Prompt 21, 2026-12-03)
+
+Corrige el §6: `POST /assessment/:id/policy` ya no emite. Abre el pago, y la póliza se emite cuando el pago se confirma.
+
+- **Pre-checkout obligatorio.** Paga la organización que reclamó el scan (cuenta, firma, claim). Antes:
+  `409 pre_checkout_required`. El pagador es el email del scan, el mismo que el claim comprobó.
+- **Ciclo de vida** (`supabase/migrations/20261203000000_policies.sql`, editada en sitio porque no está aplicada en
+  ningún entorno): la póliza nace `pending_payment`, sin número ni fechas. Pasa a `issued` solo con el pago confirmado,
+  y recién ahí toma su número de la secuencia, su `issued_at` y su vigencia. Un checkout abandonado no quema números.
+  Un pago fallido o una sesión vencida la dejan pendiente; nunca se borra. Una por assessment, siempre.
+- **Mismo Stripe que la suscripción**: el proveedor de la webapp, el cliente de Stripe de la organización
+  (`organizationCustomer`, compartido) y el mismo `/billing/webhook`. La metadata lleva `purpose: policy_premium`,
+  `policy_id`, `org_id`, `assessmentId`, `scanId`, `limitAmount` y `paymentOption`, en la sesión y en lo que crea (el
+  pago o la suscripción). El webhook manda esos eventos a `PolicyPaymentsService` y nunca los aplica como suscripción a
+  la plataforma; la reconciliación diaria también los salta.
+- **Planes en Stripe**: anual = `mode: payment` por el total. Mensual = `mode: subscription` con un precio ad hoc de la
+  cuota regular, el residuo del redondeo como cargo único en la primera factura, y al confirmarse el pago un schedule
+  de una fase de 12 meses (`duration`, el SDK 23 ya no tiene `iterations`) que cancela al terminar.
+- **Idempotencia**: misma petición → misma sesión abierta; sesión vencida → sesión nueva sobre el mismo registro (la
+  clave de idempotencia lleva la sesión que reemplaza); otro límite o plan antes de pagar → mismo registro con los
+  términos nuevos y la sesión vieja cerrada; ya emitida → 200 con la póliza (mismos términos) o 409 `policy_exists`.
+  El webhook repetido no emite dos veces ni toma dos números (estado de la póliza bajo bloqueo de fila, y `event.id`).
+- **`GET /assessment/:id/policy`** emite una póliza pendiente cuyo checkout el proveedor ya da por pagado: la página de
+  confirmación no depende de que el webhook llegue a tiempo.
+- **Acceso a Capa 3**: una organización tiene acceso con suscripción pagada **o** con una póliza vigente hoy (día de
+  America/New_York, de `effective_from` incluido a `effective_to` excluido). `OrgAccess.paidAccess` y `OrgView.paidAccess`.
+  Decidido por el usuario. La póliza no toca `billing_status`.
+- **Modos simulados** (mock, pilot): pagan con `POST /__debug/billing/pay`, que emite la póliza por el mismo camino.
+
+**Pendiente**
+
+- **Pilot no tiene Stripe real**: su webapp es simulada. Hacer la demo con tarjetas de test en pilot pide separar el
+  proveedor de pagos de la webapp y cargar llaves de Stripe test y un endpoint de webhook de pilot (opción b, sin decidir).
+- **Producción** necesita las dos migraciones a mano (`npm run db:push`) y sigue con `BINDING_ENABLED=false`.

@@ -18,29 +18,35 @@ type UnderwritingRecord = AssessmentRecord & { bank_snapshot: UnderwritingSnapsh
 
 export class AssessmentFailure extends Error {
   constructor(readonly code: 'scan_not_ready' | 'not_found' | 'invalid_answer' | 'not_visible' | 'incomplete' |
-    'already_completed' | 'expired' | 'not_ready' | 'rate_limited' | 'conflict' | 'invalid_request', message: string,
+    'already_completed' | 'expired' | 'not_ready' | 'rate_limited' | 'conflict' | 'invalid_request' | 'pre_checkout_required', message: string,
     readonly status: 400 | 404 | 409 | 410 | 429 = 409) { super(message); }
 }
 /** The assessment already issued a policy with another limit or plan: answered 409 with that policy, never 200. */
 export class PolicyExists extends Error {
   constructor(readonly policy: Policy) { super('This assessment already issued a policy with another limit or payment plan'); }
 }
-/** The contract's view of a stored policy. */
+/** The contract's view of a stored policy: pending ones have no number, no date of issue and no period yet. */
 export function toPolicy(record: PolicyRecord): Policy {
-  return Policy.parse({ policyNumber: record.policy_number, assessmentId: record.assessment_id, limitAmount: record.limit_amount,
-    annualPremium: record.annual_premium, paymentOption: record.payment_option, totalAmount: record.total_amount,
-    installmentCount: record.installment_count, installmentAmount: record.installment_amount,
-    firstInstallmentAmount: record.first_installment_amount, effectiveFrom: String(record.effective_from).slice(0, 10),
-    effectiveTo: String(record.effective_to).slice(0, 10), status: record.status,
-    // The store may print the timestamp its own way (Postgres: '+00:00'); the contract carries ISO with Z.
-    issuedAt: new Date(record.issued_at).toISOString() });
+  return Policy.parse({ policyId: record.id, policyNumber: record.policy_number, assessmentId: record.assessment_id,
+    limitAmount: record.limit_amount, annualPremium: record.annual_premium, paymentOption: record.payment_option,
+    totalAmount: record.total_amount, installmentCount: record.installment_count, installmentAmount: record.installment_amount,
+    firstInstallmentAmount: record.first_installment_amount, effectiveFrom: record.effective_from, effectiveTo: record.effective_to,
+    status: record.status, issuedAt: record.issued_at });
 }
-/** The calendar day of an instant in America/New_York, the day the reports print. */
-function newYorkDate(instant: number): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(instant));
-}
-function addDays(date: string, days: number): string {
-  return new Date(Date.parse(`${date}T00:00:00.000Z`) + days * 86_400_000).toISOString().slice(0, 10);
+/**
+ * The payment of a policy (Prompt 21), as the assessment sees it: implemented by the webapp's PolicyPaymentsService on its payment
+ * provider (Stripe in the real webapp, the simulated one in the debug modes). Without it, as where no webapp is built, no policy can
+ * be bought.
+ */
+export interface PolicyPayments {
+  /** The organization that claimed the scan in the pre-checkout; null before it. */
+  buyerOf(scanId: string): Promise<{ orgId: string } | null>;
+  openCheckout(policy: PolicyRecord, payerEmail: string): Promise<{ sessionId: string; url: string; expiresAt: string }>;
+  sessionState(sessionId: string): Promise<{ status: 'open' | 'complete' | 'expired' | null; paid: boolean; subscriptionId: string | null } | null>;
+  /** Closes an open session; says `complete` when it was paid first. */
+  expire(sessionId: string): Promise<'expired' | 'complete'>;
+  /** Issues a policy whose payment was confirmed (idempotent: no second number). */
+  settle(policyId: string, paid: { sessionId: string; subscriptionId: string | null }): Promise<{ issued: boolean; policy: PolicyRecord }>;
 }
 export type AssessmentAgent = Parameters<typeof planAssessment>[0]['agent'];
 export type AssessmentServiceOptions = {
@@ -53,6 +59,8 @@ export type AssessmentServiceOptions = {
    * older tests drive. A stored assessment always continues on the bank it started with.
    */
   engine?: 'underwriting' | 'demo';
+  /** The payment of policies; absent where no webapp (and so no payment provider) is built. */
+  payments?: PolicyPayments;
   underwriting?: { config?: underwriting.UnderwritingConfig; bookingUrl?: string;
     /**
      * BINDING_ENABLED: whether this deployment issues policies. Off (the default here, as in production) the quote carries no
@@ -304,24 +312,36 @@ export class AssessmentService {
     if (record.status !== 'COMPLETED' || !record.result) throw new AssessmentFailure('incomplete', 'Complete the assessment before requesting its result');
     return this.presented(record.result);
   }
-  /** The policy the assessment issued; 404 when it issued none. */
+  /**
+   * The policy of the assessment, pending or issued; 404 when it has none. A pending policy whose checkout the provider already
+   * reports paid is issued here, before the webhook arrives: the confirmation page polls this, so a slow webhook never leaves the
+   * firm looking at an unpaid policy it paid for.
+   */
   async policy(id: string): Promise<Policy> {
     await this.get(id);
-    const stored = await this.options.repository.policy(id);
-    if (!stored) throw new AssessmentFailure('not_found', 'This assessment has not issued a policy', 404);
+    let stored = await this.options.repository.policy(id);
+    if (!stored) throw new AssessmentFailure('not_found', 'This assessment has no policy', 404);
+    if (stored.status === 'pending_payment' && stored.checkout_session_id && this.options.payments) {
+      stored = (await this.settleIfPaid(stored)) ?? stored;
+    }
     return toPolicy(stored);
   }
   /**
-   * Issues the policy of a completed assessment's quote. The firm names the limit and the plan; every amount is recomputed from
-   * the config frozen in the assessment. The same request again returns the same policy (`created: false`); another limit or
-   * plan once a policy exists throws PolicyExists. No payment is taken: that step goes between validation and issue once a
-   * carrier backs the policy.
+   * Opens the payment of the assessment's quote (Prompt 21): validates the request as the issue did (BINDING_ENABLED, a completed
+   * quote, an offered limit), recomputes every amount from the frozen config, keeps one pending policy record for the assessment, and
+   * sends the firm to a Checkout Session. The policy is issued only when the payment is confirmed, by the webhook (or the read above).
+   * The organization that pays is the one that claimed the scan in the pre-checkout: before it, 409 pre_checkout_required.
+   *
+   * Again with the same terms: an issued policy comes back with no new session; a pending one with its open session, or a new one on
+   * the same record when that session expired. Another limit or plan: an issued policy throws PolicyExists (409, with the policy); a
+   * pending one takes the new terms and a new session, its open one closed first.
    */
-  async issuePolicy(id: string, request: IssuePolicyRequest): Promise<{ created: boolean; policy: Policy }> {
+  async checkoutPolicy(id: string, request: IssuePolicyRequest, payerEmail: string)
+    : Promise<{ created: boolean; checkoutUrl: string | null; policy: Policy }> {
     const record = await this.get(id);
-    // The server defends itself, whatever the front shows: no policy is issued where binding is off (production, until a carrier).
+    // The server defends itself, whatever the front shows: no policy is sold where binding is off (production, until a carrier).
     if (!this.binding()) throw new AssessmentFailure('conflict', 'Policies cannot be issued from this assessment');
-    if (record.status !== 'COMPLETED' || !record.result) throw new AssessmentFailure('incomplete', 'Complete the assessment before issuing its policy');
+    if (record.status !== 'COMPLETED' || !record.result) throw new AssessmentFailure('incomplete', 'Complete the assessment before buying its policy');
     if (!isUnderwriting(record) || !isUnderwritingResult(record.result) || record.result.outcome.type !== 'quote') {
       throw new AssessmentFailure('conflict', 'Only an assessment whose outcome is a quote issues a policy');
     }
@@ -330,13 +350,18 @@ export class AssessmentService {
       // Scored with a config before payment terms (1.1.0, 1.2.0): the message names no internal version, it may reach a screen.
       throw new AssessmentFailure('conflict', 'This quote has no payment options, so no policy can be issued from it');
     }
-    const settle = (stored: { created: boolean; policy: PolicyRecord }) => {
-      const policy = toPolicy(stored.policy);
-      if (policy.limitAmount !== request.limitAmount || policy.paymentOption !== request.paymentOption) throw new PolicyExists(policy);
-      return { created: stored.created, policy };
-    };
-    const existing = await this.options.repository.policy(id);
-    if (existing) return settle({ created: false, policy: existing });
+    const payments = this.options.payments;
+    if (!payments) throw new AssessmentFailure('conflict', 'Policies cannot be paid for on this server');
+    let existing = await this.options.repository.policy(id);
+    // A pending policy whose session was paid in the meantime is issued first, so its terms are the ones that hold.
+    if (existing?.status === 'pending_payment' && existing.checkout_session_id) existing = (await this.settleIfPaid(existing)) ?? existing;
+    const sameTerms = (policy: PolicyRecord) => policy.limit_amount === request.limitAmount && policy.payment_option === request.paymentOption;
+    if (existing && existing.status !== 'pending_payment') {
+      if (!sameTerms(existing)) throw new PolicyExists(toPolicy(existing));
+      return { created: false, checkoutUrl: null, policy: toPolicy(existing) };
+    }
+    const buyer = await payments.buyerOf(record.scan_id);
+    if (!buyer) throw new AssessmentFailure('pre_checkout_required', 'Create the firm\'s account before paying for its policy');
     if (!record.result.outcome.quote.limits.some(entry => entry.limit === request.limitAmount)) {
       throw new AssessmentFailure('invalid_request', `The quote offers no limit of ${request.limitAmount}`, 400);
     }
@@ -349,14 +374,39 @@ export class AssessmentService {
     const priced = replayed.outcome.type === 'quote' ? replayed.outcome.quote.limits.find(entry => entry.limit === request.limitAmount) : undefined;
     if (!priced || priced.annualPremium !== quoted.annualPremium) throw new Error(`Assessment ${record.id} no longer replays to the premium it quoted`);
     const plan = underwriting.paymentPlans(priced.annualPremium, config.payment).find(option => option.id === request.paymentOption)!;
-    const issuedAt = this.now();
-    const effectiveFrom = newYorkDate(issuedAt);
-    return settle(await this.options.repository.issuePolicy({ assessment_id: record.id, scan_id: record.scan_id,
+    // Other terms on a pending policy: its open session is closed first, so the firm never holds two payable sessions.
+    if (existing?.checkout_session_id && !sameTerms(existing) && await payments.expire(existing.checkout_session_id) === 'complete') {
+      const paid = await this.settleIfPaid(existing);
+      if (paid) throw new PolicyExists(toPolicy(paid));
+    }
+    const opened = await this.options.repository.openPendingPolicy({ assessment_id: record.id, scan_id: record.scan_id, org_id: buyer.orgId,
       limit_amount: request.limitAmount, annual_premium: priced.annualPremium, payment_option: plan.id, total_amount: plan.totalAmount,
-      installment_count: plan.installmentCount, installment_amount: plan.installmentAmount,
-      first_installment_amount: plan.firstInstallmentAmount, effective_from: effectiveFrom,
-      effective_to: addDays(effectiveFrom, config.payment.policy_term_days), config_version: config.config_version,
-      bank_version: config.bank_version, issued_at: new Date(issuedAt).toISOString(), number_state: config.policy.number_state }));
+      installment_count: plan.installmentCount, installment_amount: plan.installmentAmount, first_installment_amount: plan.firstInstallmentAmount,
+      config_version: config.config_version, bank_version: config.bank_version, number_state: config.policy.number_state,
+      policy_term_days: config.payment.policy_term_days, at: this.timestamp() });
+    let policy = opened.policy;
+    if (policy.status !== 'pending_payment') {
+      // Issued by a payment that landed between the read and here.
+      if (!sameTerms(policy)) throw new PolicyExists(toPolicy(policy));
+      return { created: false, checkoutUrl: null, policy: toPolicy(policy) };
+    }
+    // The open session of the same terms is handed out again; a closed, expired or unknown one is replaced on the same record.
+    if (policy.checkout_session_id && policy.checkout_url && policy.checkout_expires_at && Date.parse(policy.checkout_expires_at) > this.now()) {
+      const session = await payments.sessionState(policy.checkout_session_id);
+      if (session?.status === 'open') return { created: opened.created, checkoutUrl: policy.checkout_url, policy: toPolicy(policy) };
+    }
+    const checkout = await payments.openCheckout(policy, payerEmail);
+    policy = await this.options.repository.setPolicyCheckout(policy.id, { session_id: checkout.sessionId, url: checkout.url,
+      expires_at: checkout.expiresAt });
+    return { created: opened.created, checkoutUrl: policy.status === 'pending_payment' ? checkout.url : null, policy: toPolicy(policy) };
+  }
+  /** Issues a pending policy whose session the provider reports paid; null when it was not paid (or the session is unknown). */
+  private async settleIfPaid(policy: PolicyRecord): Promise<PolicyRecord | null> {
+    const payments = this.options.payments;
+    if (!payments || !policy.checkout_session_id) return null;
+    const session = await payments.sessionState(policy.checkout_session_id);
+    if (session?.status !== 'complete' || !session.paid) return null;
+    return (await payments.settle(policy.id, { sessionId: policy.checkout_session_id, subscriptionId: session.subscriptionId })).policy;
   }
   private async mutate(id: string, build: (record: AssessmentRecord) => { update: AssessmentUpdate; events: AnswerEvent[] } | null) {
     for (let attempt = 0; attempt < 12; attempt++) {

@@ -92,11 +92,24 @@ Con `false`:
 
 - La cotización sale **sin `paymentOptions`** en `limits[]`. Lo demás (primas, límites, condiciones) no cambia. Un resultado
   guardado mientras estaba encendida tampoco las muestra.
-- `POST /assessment/:id/policy` responde `409 conflict`, aunque el front no muestre el botón.
+- `POST /assessment/:id/policy` (que abre el pago de la póliza) responde `409 conflict`, aunque el front no muestre el
+  botón.
 - `GET /assessment/:id/policy` sigue leyendo las pólizas que existan.
 
 Encenderla en producción es una decisión de negocio (carrier y cobro), no un cambio de código. Además, la migración de
 `policies` tiene que estar aplicada a mano en "Arca-base" (`npm run db:push`).
+
+### Cómo se paga una póliza en cada entorno (Prompt 21)
+
+La póliza se emite solo con el pago confirmado, sobre el proveedor de pagos de la webapp:
+
+| Entorno | Pago | Emisión |
+|---|---|---|
+| Producción | Stripe (modo test), pero `BINDING_ENABLED=false` | No |
+| Pilot | Simulado: `POST /__debug/billing/pay` | Sí |
+| Mock | Simulado: `POST /__debug/billing/pay` | Sí |
+
+Antes de pagar hace falta el pre-checkout (claim, cuenta y organización); sin él, `409 pre_checkout_required`.
 
 ### Grabar el demo con pólizas (mock)
 
@@ -104,8 +117,9 @@ El grabador del front trabaja contra un back local en `mock` (exige `mock` y `/_
 
 - `robust.arca.example` llega a una cotización con `paymentOptions` si se responde como una firma pequeña que usa IA para
   trabajo legal con revisión (`apps/api/tests/integration/mock-binding.test.ts` lleva las respuestas).
-- Los dos endpoints de póliza funcionan en memoria con la misma validación, la misma idempotencia y el mismo formato de
-  número que con Supabase.
+- El flujo es: cotización → pre-checkout (`POST /claims`, `POST /__debug/auth/login`, `POST /orgs`) →
+  `POST /assessment/:id/policy` (devuelve el `checkoutUrl` simulado) → `POST /__debug/billing/pay` con su `session` →
+  `GET /assessment/:id/policy`, ya `issued`. Misma validación, idempotencia y formato de número que con Supabase.
 - El número es determinista: el contador empieza en 1 y `/__debug/reset` lo reinicia, así que los mismos pasos dan
   `ARCA-FL-{año}-000001`, `…000002`, etc. El año y las fechas de vigencia salen del reloj, así que una grabación
   hecha en otro año (o, para las fechas, otro día) cambia esas partes.

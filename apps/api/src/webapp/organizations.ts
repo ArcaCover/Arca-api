@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ATTORNEY_COUNT_MAX, ATTORNEY_COUNT_MIN, US_STATES, attorneyRangeOf, hasPaidAccess, type ActivityEventView, type ActivityPage,
+import { ATTORNEY_COUNT_MAX, ATTORNEY_COUNT_MIN, US_STATES, attorneyRangeOf, type ActivityEventView, type ActivityPage,
   type AnalysisView, type ClaimPrefill, type ClaimResponse, type CreateOrgWithProfileRequest,
   type DeletionRequestView, type OrgProfileInput, type OrgView, type Role } from '@arca/contracts';
 import { underwriting } from '@arca/questions';
@@ -192,7 +192,7 @@ export class OrganizationService {
   /** The organization as a member of it sees it, with the role they hold. Shared with the services that answer with it. */
   async view(org: OrganizationRecord, role: Role): Promise<OrgView> {
     return { id: org.id, name: org.name, domain: org.domain, billingStatus: org.billing_status, role,
-      deletionPending: (await this.deps.deletions.getPendingDeletionRequest(org.id)) !== null, paidAccess: hasPaidAccess(org.billing_status) };
+      deletionPending: (await this.deps.deletions.getPendingDeletionRequest(org.id)) !== null, paidAccess: await this.deps.access.paidAccess(org) };
   }
 
   /** The email of a claim that `redeemable` would take, read and not spent; null for any claim it would refuse (POST /auth/enroll). */

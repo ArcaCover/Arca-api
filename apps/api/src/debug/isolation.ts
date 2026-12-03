@@ -1,6 +1,6 @@
 import type { SourceName } from '@arca/contracts';
 import type { AnswerEvent, AssessmentRecord, AssessmentRepository, AssessmentUpdate, InMemoryAssessmentRepository,
-  PolicyIssue } from '../assessment/repository.js';
+  PolicyOpen } from '../assessment/repository.js';
 import type { InMemoryRepository } from '../repositories/in-memory.js';
 import type { ApifyRunUpdate, RawRecord, ReserveApifyRun, ScanRecord, ScanRepository } from '../repositories/types.js';
 
@@ -70,7 +70,18 @@ export class RoutingAssessmentRepository implements AssessmentRepository {
   }
   // A policy lives beside its assessment: an isolated assessment's policy never reaches the durable store.
   policy(assessmentId: string) { return this.of(assessmentId).policy(assessmentId); }
-  issuePolicy(issue: PolicyIssue) { return this.of(issue.assessment_id).issuePolicy(issue); }
+  openPendingPolicy(open: PolicyOpen) { return this.of(open.assessment_id).openPendingPolicy(open); }
+  // A policy id names no assessment: the overlay is asked first, as it only ever holds an isolated scan's.
+  async policyById(id: string) { return (await this.overlay.policyById(id)) ?? this.durable.policyById(id); }
+  async setPolicyCheckout(id: string, checkout: { session_id: string; url: string; expires_at: string }) {
+    return (await this.overlay.policyById(id) ? this.overlay : this.durable).setPolicyCheckout(id, checkout);
+  }
+  async issuePaidPolicy(id: string, paid: { issued_at: string; paid_session_id: string | null; subscription_id: string | null }) {
+    return (await this.overlay.policyById(id) ? this.overlay : this.durable).issuePaidPolicy(id, paid);
+  }
+  async policyInForce(orgId: string, day: string) {
+    return (await this.durable.policyInForce(orgId, day)) || this.overlay.policyInForce(orgId, day);
+  }
   async declinedUntil(canonicalDomain: string) {
     const ends = (await Promise.all([this.durable.declinedUntil(canonicalDomain), this.overlay.declinedUntil(canonicalDomain)]))
       .filter((end): end is string => end !== null).sort();
