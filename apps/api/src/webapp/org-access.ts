@@ -44,7 +44,13 @@ export class OrgAccess {
    * organization that pays for the platform never reads its policies.
    */
   async paidAccess(org: Pick<OrganizationRecord, 'id' | 'billing_status'>): Promise<boolean> {
-    return hasPaidAccess(org.billing_status) || (await this.deps.policyInForce?.(org.id) ?? false);
+    if (hasPaidAccess(org.billing_status) || !this.deps.policyInForce) return hasPaidAccess(org.billing_status);
+    // Policies that cannot be read (the migration not applied yet, the store briefly away) let no one in, and break nothing else:
+    // the organization reads as unpaid, as it would without a policy, and the log line says it happened.
+    return this.deps.policyInForce(org.id).catch((error: unknown) => {
+      console.error('[access] policies unavailable, read as no policy in force', org.id, error instanceof Error ? error.message : 'Unknown error');
+      return false;
+    });
   }
 
   /** Also keeps the admin's profile, so ARCA's own audit can name who acted (DN-11 §4.5). */

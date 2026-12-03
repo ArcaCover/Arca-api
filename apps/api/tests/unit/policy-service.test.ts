@@ -240,6 +240,20 @@ describe('the payment issues the policy', () => {
   });
 });
 
+describe('policies that cannot be read', () => {
+  it('let no organization in through a policy, and break nothing else', async () => {
+    const s = setup();
+    const { token } = await s.completed();
+    const org = await s.preCheckout(token);
+    s.assessments.policyInForce = async () => { throw new Error('function public.policy_in_force does not exist'); };
+    const log = (await import('vitest')).vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stored = (await s.webapp.deps.repository.getOrganization(org.id))!;
+    expect(await s.webapp.access.paidAccess(stored)).toBe(false);
+    expect(log).toHaveBeenCalledWith('[access] policies unavailable, read as no policy in force', org.id, 'function public.policy_in_force does not exist');
+    log.mockRestore();
+  });
+});
+
 describe('BINDING_ENABLED', () => {
   it('off: quotes without payment plans and opens no payment', async () => {
     const s = setup({ binding: false });
