@@ -28,6 +28,18 @@ MGA 100% digital de seguro de **AI Professional Malpractice** para firmas de abo
 9. **Todo en inglés** — código, variables, comentarios, respuestas de API, commits
 10. **Ningún valor ajustable hardcodeado** — va al config de underwriting
 
+### Decisiones con disparador
+
+- **Nombre del asegurado.** El nombre del asegurado en una póliza se lee de la organización, no se congela al emitir. Si la
+  organización se renombra, cambia en sus pólizas. Decidido así porque no hay pólizas reales ni carrier.
+  **DISPARADOR:** cuando haya carrier, antes de emitir la primera póliza real, el nombre debe congelarse al emitir — necesita
+  migración.
+
+### Otras decisiones
+
+- **Ver pólizas no exige acceso pagado.** `GET /orgs/:id/policies` no pide suscripción ni póliza vigente: una póliza vencida
+  sigue siendo un documento del cliente y tiene que poder verla.
+
 ---
 
 ## 3. Las tres capas

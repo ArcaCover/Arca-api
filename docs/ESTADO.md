@@ -4,7 +4,7 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
 
 ## Dónde está el trabajo
 
-- Rama `claude/compassionate-ptolemy-4y2g91` (sobre `main`, que ya tiene el PR #51 de pólizas). Sin PR todavía.
+- Rama `claude/compassionate-ptolemy-4y2g91` (sobre `main`, que ya tiene el PR #51 de pólizas). PR: ver abajo.
 
 ## Hecho
 
@@ -16,10 +16,18 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
 
 ## Decisiones tomadas que no están en CLAUDE.md
 
-- El asegurado es el nombre de la organización hoy (no hay copia congelada al emitir). Si se renombra, cambia en la lista.
+- Ninguna: el nombre vivo del asegurado (con su disparador) y la lectura de pólizas sin acceso pagado están en CLAUDE.md §2.
 
 ## Lo que hace falta de una persona
 
-1. **Tag `contracts-v0.7.0`** sobre el commit de esta rama que sube la versión (comandos en el reporte de la sesión).
+1. **Tag `contracts-v0.7.0`, después de fusionar el PR.** El tag final va sobre `main`: el SHA definitivo es el del commit
+   resultante en `main` tras la fusión (con squash cambia; no etiquetar el commit de la rama). Comandos:
+
+   ```bash
+   git fetch origin main
+   git log origin/main -1 --format='%H %s'   # este SHA es el que se etiqueta
+   git tag contracts-v0.7.0 <SHA>
+   git push origin contracts-v0.7.0
+   ```
 2. Pendientes anteriores siguen: `db:push` de las migraciones de pólizas en "Arca-base", `bar-discipline-variants.sql`,
    Stripe en pilot, `bind_with_conditions` sin condiciones.
