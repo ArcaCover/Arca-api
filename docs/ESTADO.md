@@ -16,15 +16,15 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
 - Encuadre en firme: PDF sin lenguaje provisional ni versiones, `declined` sin PDF (409), textos de mejora en `actionPlan`
   y condiciones, ventana de reevaluación en `POST /scan`.
 - Contratos: `0.7.0-dev.1` publicado (sobre `d191c4a`); `0.7.0-dev.2` en la rama, sin tag.
-- Tests: 1903 en verde. CI del PR en verde en `d191c4a`. Fallan en local 33 tests de Chromium/`infra/aws` por el contenedor
+- Tests: 1905 en verde. CI del PR en verde en `d191c4a`. Fallan en local 33 tests de Chromium/`infra/aws` por el contenedor
   (también en `main`).
 
 ## A medias / no hecho
 
 - Pilot sin Stripe real: falta separar el proveedor de pagos de la webapp (decisión pendiente, "opción b").
-- Bug del parser del Bar: sin tocar. Antes hay que correr `docs/queries/bar-discipline-variants.sql` (solo lectura) en
-  Supabase para ver qué variantes de `disciplineHistory10Year` manda el actor. Decidido: "None" pasará a `false`, que
-  significa "sin sanciones en la ventana de 10 años del Bar", y DN-01 se actualiza sin borrar la nota anterior.
+- Parser del Bar: arreglado ("None" → `false`, sanción → `true`, el resto → `null`; DN-01 revisado). Falta la verificación:
+  correr `docs/queries/bar-discipline-variants.sql` (solo lectura) en Supabase y agregar a `BAR_NO_DISCIPLINE_VALUES` las
+  variantes limpias que aparezcan. Sin correrla el cambio es seguro: lo no listado sigue en `null`.
 
 ## Decisiones tomadas que no están en CLAUDE.md
 
@@ -42,4 +42,5 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
 2. **Producción:** `npm run db:push` para `20261203000000_policies.sql` y `20261203000001_reassessment_window.sql` cuando el PR
    llegue a `main`.
 3. **Demo en producción:** decidir si se pone `BINDING_ENABLED=true` en `deploy/production.env` (hoy `false`).
-4. **Decisiones de producto:** pilot con Stripe test (opción b); qué hacer con un `bind_with_conditions` sin condiciones.
+4. **Correr `docs/queries/bar-discipline-variants.sql`** en Supabase "Arca-base" y pasar el resultado a la próxima sesión.
+5. **Decisiones de producto:** pilot con Stripe test (opción b); qué hacer con un `bind_with_conditions` sin condiciones.

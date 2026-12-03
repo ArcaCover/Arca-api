@@ -170,7 +170,7 @@ manda `paymentOptions` y `POST /assessment/:id/policy` responde `409`.
 
 ## 8. Pendientes conocidos
 
-- ⚠ **Bug del parser del Bar:** `hasDisciplinaryHistory: positiveHistory ? true : null` en `apps/api/src/pipeline/directories.ts`. Una firma limpia pierde los 10 puntos de B2, unos 11,7 sobre 35. Afecta a todos los scores. Falta correr la consulta de verificación sobre `scan_raw_data`
+- Parser del Bar arreglado (PR #42): «None» → `false` («sin sanciones en la ventana de 10 años»), sanción → `true`, el resto → `null` (`barDisciplineHistory`, DN-01 revisado). **Falta correr `docs/queries/bar-discipline-variants.sql`** sobre `scan_raw_data`: si aparecen otras variantes limpias, agregarlas a `BAR_NO_DISCIPLINE_VALUES`
 - Los pesos y umbrales son juicio, no calibración. Pendientes del Insurance Advisor
 - El score no está anclado: un 70 no significa un 70% de nada
 - Flags `WEBSITE_SCAN_OK` y `BAR_VERIFIED` se calculan internamente pero no salen en el contrato

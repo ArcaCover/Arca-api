@@ -61,7 +61,7 @@ las llamadas pagadas reales todavía necesitan validación operacional.
 
 | Diferencia de la fuente | Resolución y motivo |
 | --- | --- |
-| Bar informa `disciplineHistory10Year`, no toda la carrera | «None» en diez años no acredita historial limpio de por vida: `hasDisciplinaryHistory` y clean record siguen null cuando no existe evidencia adicional |
+| Bar informa `disciplineHistory10Year`, no toda la carrera | «None» en diez años no acredita historial limpio de por vida: `hasDisciplinaryHistory` y clean record siguen null cuando no existe evidencia adicional **Revisado el 2026-12-03: ver «Revisión 2026-12-03» al final.** |
 | Resumen de sanción en texto | Reconocer solo severidad y fecha inequívocas; múltiples candidatos o fecha inválida dejan null; conservar descripción original |
 | Casos disciplinarios pendientes no equivalen necesariamente a investigación activa | Solo una declaración explícita confirma o niega `activeInvestigation`; «None» de casos pendientes no inventa esa conclusión |
 | Valores vacíos, mensajes de error y límites del actor | Campos ausentes null; errores no son búsquedas exitosas; resultados truncados/parciales quedan PARTIAL; raw original retenido |
@@ -115,3 +115,25 @@ caché del mismo dominio con sesión distinta y score idéntico.
 No se ha aplicado la migración a una base remota ni desplegado el contenedor. El daemon Docker no
 estaba disponible y no se realizaron llamadas con credenciales de proveedores reales. Estas son
 validaciones operacionales pendientes, distintas de las decisiones funcionales ya resueltas.
+
+
+## Revisión 2026-12-03: «None» del Bar = sin sanciones en su ventana de diez años
+
+La fila de la tabla sobre `disciplineHistory10Year` queda como estaba, como registro de la decisión original. Se revisa así:
+
+- **Antes:** «None» en diez años dejaba `hasDisciplinaryHistory` y el clean record en null («no sabemos»), porque no acredita
+  una carrera limpia. Consecuencia, que esta nota no contó: Professional Standing nunca quedaba completo en producción (B2
+  sin puntos, unos 11,7 de 35 tras el reescalado de Capa 2), y una firma limpia no podía llegar a `SUFFICIENT`.
+- **Ahora:** «None» se lee como `false`, que significa **«sin sanciones en la ventana de diez años del Bar»**, no «limpio de
+  por vida». Motivo (decisión del producto): Capa 1 es un pre-score, no una decisión final, y Capa 2 le pregunta después a la
+  firma si todos sus abogados están licenciados y en regla. Exigir certeza de por vida en el pre-screening dejaba al producto
+  sin poder decidir nada.
+- **Regla en tres estados** (`barDisciplineHistory`, `apps/api/src/pipeline/directories.ts`): `false` solo para los valores
+  listados en `BAR_NO_DISCIPLINE_VALUES` (hoy «None», sin distinguir mayúsculas, espacios ni punto final); `true` para un texto
+  con una sanción reconocible; `null` para todo lo demás (campo ausente o vacío, «Unknown», «Not available», un texto que no
+  es ninguna de las dos cosas) y para una consulta al Bar que falló. Una variante nueva se agrega a la lista cuando se ve en
+  datos reales, nunca se supone.
+- **Verificación pendiente:** la consulta `docs/queries/bar-discipline-variants.sql` sobre `scan_raw_data` no se pudo correr
+  desde la sesión que hizo el cambio (sin acceso a Supabase). El único dato real disponible es el de una prueba (bar 329193,
+  Oscar R. Rivera): `"disciplineHistory10Year": "None"`, `"pendingDisciplineCases": null`. El cambio es seguro sin la
+  consulta: un valor no listado sigue en null, como antes. La consulta solo dirá si hay más variantes limpias que agregar.
