@@ -25,6 +25,16 @@ export class AssessmentFailure extends Error {
 export class PolicyExists extends Error {
   constructor(readonly policy: Policy) { super('This assessment already issued a policy with another limit or payment plan'); }
 }
+/**
+ * Whether the assessment's quote can be bought where binding is on: completed, an underwriting quote, scored with a config that has
+ * payment terms. The same conditions checkoutPolicy checks before it opens a payment, read here without throwing.
+ */
+export function isPurchasableQuote(record: AssessmentRecord | null): boolean {
+  if (!record || record.status !== 'COMPLETED' || !record.result || !isUnderwriting(record)) return false;
+  if (!isUnderwritingResult(record.result) || record.result.outcome.type !== 'quote') return false;
+  const config = (record as UnderwritingRecord).bank_snapshot.config;
+  return !!config.payment && !!config.policy;
+}
 /** The contract's view of a stored policy: pending ones have no number, no date of issue and no period yet. */
 export function toPolicy(record: PolicyRecord): Policy {
   return Policy.parse({ policyId: record.id, policyNumber: record.policy_number, assessmentId: record.assessment_id,

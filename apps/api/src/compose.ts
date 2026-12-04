@@ -46,7 +46,7 @@ function simulatedWebapp(env: ReturnType<typeof loadEnv>, scans: RoutingScanRepo
   const authAdmin = new InMemoryAuthAdmin(mockUserIdFor);
   // One set of services per webapp: the routes, the debug tools and the reconciliation share its queues and limits.
   const services = composeWebapp({ repository, scans, assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET,
-    appBaseUrl: env.APP_BASE_URL, authAdmin, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }),
+    appBaseUrl: env.APP_BASE_URL, bindingEnabled: env.bindingEnabled, authAdmin, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }),
     // A scan with an injected fault lives in memory only, so it can never belong to an organization.
     isDurableScan: scanId => !scans.isIsolated(scanId) });
   return { repository, billing, services, mailer, authAdmin, auth: new MockAppAuth(env.SESSION_TOKEN_SECRET) };
@@ -79,7 +79,7 @@ async function realWebapp(env: ReturnType<typeof loadEnv>, adapters: RealWebappA
   await requireCatalogPrices(env, repository, billing);
   const services = composeWebapp({ repository, authAdmin: adapters.authAdmin!(client), scans: deps.scans,
     assessments: deps.assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET, appBaseUrl: env.APP_BASE_URL,
-    isDurableScan: deps.isDurableScan, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }) });
+    isDurableScan: deps.isDurableScan, bindingEnabled: env.bindingEnabled, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }) });
   return { services, auth };
 }
 

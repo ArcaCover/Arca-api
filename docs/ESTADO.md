@@ -1,9 +1,23 @@
-# Estado — 2026-12-03
+# Estado — 2026-12-04
 
 Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE.md`, no aquí.
 
 ## Dónde está el trabajo
 
+- Rama `claude/festive-goldberg-2qgxv9` (Prompt 25, compra sin plan). PR ArcaCover/Arca-back#53 a `main`.
+
+## Hecho (Prompt 25)
+
+- `attachAnalysis` (`POST /orgs/:id/analyses`): una organización sin acceso pagado puede adjuntar la cotización que va a
+  comprar (`isPurchasableQuote` en `assessment/service.ts`, con `BINDING_ENABLED`). Todo lo demás sigue en `402`.
+- `bindingEnabled` llega a la webapp (`WebappDeps` → `OrganizationDeps`) desde `compose.ts`.
+- Revisado el resto del camino de compra: `POST /claims`, `POST /orgs`, `POST/GET /assessment/:id/policy`, webhook y
+  `GET /orgs/:id[/policies]` no exigen acceso pagado. No había otro eslabón.
+- Tests: `mock-binding.test.ts` (checkout abandonado + vuelta con scan nuevo; con binding apagado no adjunta nada).
+  1933 en verde; fallan los 33 conocidos de Chromium/`infra/aws`.
+- Sin cambio de contrato, sin migración, sin tag.
+
+## Anterior (PR ArcaCover/Arca-back#52)
 - Rama `claude/compassionate-ptolemy-4y2g91` (sobre `main`, que ya tiene el PR #51 de pólizas). PR ArcaCover/Arca-back#52.
 
 ## Hecho

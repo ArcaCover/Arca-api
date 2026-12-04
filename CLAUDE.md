@@ -39,6 +39,10 @@ MGA 100% digital de seguro de **AI Professional Malpractice** para firmas de abo
 
 - **Ver pólizas no exige acceso pagado.** `GET /orgs/:id/policies` no pide suscripción ni póliza vigente: una póliza vencida
   sigue siendo un documento del cliente y tiene que poder verla.
+- **Comprar no exige acceso pagado.** `POST /orgs/:id/analyses` deja a una organización sin suscripción ni póliza vigente
+  adjuntar un análisis **solo** si es una cotización comprable ahora (`isPurchasableQuote`: completada, `quote`, config con
+  `payment` y `policy`) y `BINDING_ENABLED` está encendido; cualquier otro análisis sigue en `402`. No abre el portal: leer
+  análisis sigue exigiendo acceso pagado. Cubre el checkout abandonado que vuelve con un scan nuevo.
 
 ---
 
