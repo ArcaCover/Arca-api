@@ -4,7 +4,7 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
 
 ## Dónde está el trabajo
 
-- Rama `claude/festive-goldberg-2qgxv9` (Prompt 25, compra sin plan). Sin PR todavía.
+- Rama `claude/festive-goldberg-2qgxv9` (Prompt 25, compra sin plan). PR ArcaCover/Arca-back#53 a `main`.
 
 ## Hecho (Prompt 25)
 
