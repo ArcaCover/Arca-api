@@ -4,7 +4,7 @@ import { ATTORNEY_COUNT_MAX, PolicyView, ATTORNEY_COUNT_MIN, US_STATES, attorney
   type DeletionRequestView, type OrgProfileInput, type OrgView, type Role } from '@arca/contracts';
 import { underwriting } from '@arca/questions';
 import type { AssessmentRecord, AssessmentRepository } from '../assessment/repository.js';
-import { toPolicy } from '../assessment/service.js';
+import { isPurchasableQuote, toPolicy } from '../assessment/service.js';
 import { verifySessionToken } from '../auth/session-token.js';
 import type { ScanRecord, ScanRepository } from '../repositories/types.js';
 import { actorKindOf, changeOf, type AuditNames } from './audit-names.js';
@@ -71,6 +71,8 @@ export type OrganizationDeps = {
   sessionSecret: string;
   /** False for a scan that lives only in memory (an injected fault, DN-09 §5.5): it can never be claimed. */
   isDurableScan?: (scanId: string) => boolean;
+  /** BINDING_ENABLED: whether this deployment sells policies. Absent means off, and then no unpaid organization attaches anything. */
+  bindingEnabled?: boolean;
   /** Members are listed with the email of their profile, so the person who creates an organization gets one first. */
   ensureProfile: (user: AppUser) => Promise<void>;
   clock: Clock;
@@ -123,9 +125,18 @@ export class OrganizationService {
     return this.view(org, 'owner');
   }
 
+  /**
+   * Adds a claimed scan to the organization. It needs paid access, with one exception, the purchase: an organization without a
+   * subscription or a policy in force may attach the analysis whose quote it is about to buy, since buying is how it gets access and
+   * the policy is paid by the organization that claimed the scan. Only a quote that can be bought here and now qualifies; nothing it
+   * attaches can be read until it pays, because listing analyses still needs paid access.
+   */
   async attachAnalysis(user: AppUser, orgId: string, claimId: string): Promise<AnalysisView> {
-    const { org } = await this.deps.access.authorize(user, orgId, 'analysis.create', { payment: true });
-    const { idHash, scan, assessmentId } = await this.redeemable(user, claimId);
+    const { org } = await this.deps.access.authorize(user, orgId, 'analysis.create', { payment: false });
+    const paid = await this.deps.access.paidAccess(org);
+    if (!paid && !this.deps.bindingEnabled) throw fail('payment_required', 'This organization has no active subscription');
+    const { idHash, scan, assessmentId, assessment } = await this.redeemable(user, claimId);
+    if (!paid && !isPurchasableQuote(assessment)) throw fail('payment_required', 'This organization has no active subscription');
     const analysis: OrgAnalysisRecord = { org_id: org.id, scan_id: scan.scan_id, assessment_id: assessmentId, claimed_by: user.userId,
       claimed_at: this.timestamp() };
     await orConflict(this.deps.analyses.claimAnalysis(analysis));

@@ -25,6 +25,8 @@ export type WebappDeps = {
   authAdmin?: AuthAdmin;
   /** False for a scan that lives only in memory (an injected fault, DN-09 §5.5): it can never be claimed. */
   isDurableScan?: (scanId: string) => boolean;
+  /** BINDING_ENABLED: lets an unpaid organization attach the analysis whose quote it buys (OrganizationService.attachAnalysis). */
+  bindingEnabled?: boolean;
   now?: () => number;
   /** How each invitation reaches its invitee (DN-13 §4.6); none is told without one. */
   notifier?: InvitationNotifier;
@@ -72,7 +74,7 @@ export function composeWebapp(deps: WebappDeps, options: { auditAsSystem?: boole
   const auditNames = new AuditNames({ profiles: repo, orgs: repo, scans: deps.scans, actionPlan });
   const organizations = new OrganizationService({ access, orgs: repo, analyses: repo, claimTickets: repo, deletions: repo, audit,
     auditLog: repo, auditNames, scans: deps.scans, assessments: deps.assessments, sessionSecret: deps.sessionSecret,
-    isDurableScan: deps.isDurableScan, ensureProfile, clock });
+    isDurableScan: deps.isDurableScan, bindingEnabled: deps.bindingEnabled, ensureProfile, clock });
   accounts = new AccountService({ profiles: repo, orgs: repo, admins: repo, organizations,
     enrollableInvitation: token => memberships.enrollableInvitation(token), authAdmin: deps.authAdmin, clock });
   memberships = new MembershipService({ access, members: repo, invitations: repo, orgs: repo, profiles: repo, organizations,

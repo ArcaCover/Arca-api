@@ -21,8 +21,12 @@ const firstOption = (question: RenderedQuestion): AnswerValue => question.type =
   ? { kind: 'options', optionIds: [question.options![0]!.id] } : question.type === 'text'
     ? { kind: 'text', value: 'None.' } : { kind: 'option', optionId: question.options![0]!.id };
 
-async function quoted(app: Awaited<ReturnType<typeof compose>>['app']) {
-  const response = await app.request('/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+type App = Awaited<ReturnType<typeof compose>>['app'];
+const json = { 'Content-Type': 'application/json' };
+
+/** A finished scan of the test firm, with its session. */
+async function scanned(app: App) {
+  const response = await app.request('/scan', { method: 'POST', headers: json,
     body: JSON.stringify({ email: `owner@${DOMAIN}`, domain: DOMAIN }) });
   const started = ScanResponse.parse(await response.json());
   const auth = { Authorization: `Bearer ${started.sessionToken}`, 'Content-Type': 'application/json' };
@@ -31,6 +35,26 @@ async function quoted(app: Awaited<ReturnType<typeof compose>>['app']) {
     if (poll.status !== 'RUNNING') break;
     await new Promise(resolve => setTimeout(resolve, 10));
   }
+  /** The claim of this scan, signed in as its owner, attached to an organization that already exists. */
+  async function attachTo(orgId: string) {
+    const claim = await app.request('/claims', { method: 'POST', headers: json, body: JSON.stringify({ scanToken: started.sessionToken }) });
+    expect(claim.status).toBe(201);
+    const { claimId } = await claim.json() as { claimId: string };
+    const token = await login(app);
+    return app.request(`/orgs/${orgId}/analyses`, { method: 'POST', headers: { ...json, Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ claimId }) });
+  }
+  return { started, auth, attachTo };
+}
+
+async function login(app: App) {
+  const response = await app.request('/__debug/auth/login', { method: 'POST', headers: { ...json, 'X-Arca-Debug': '1' },
+    body: JSON.stringify({ email: `owner@${DOMAIN}` }) });
+  return (await response.json() as { token: string }).token;
+}
+
+async function quoted(app: App) {
+  const { started, auth, attachTo } = await scanned(app);
   const { assessmentId } = StartedAssessmentResponse.parse(await (await app.request(`/scan/${started.scanId}/assessment`,
     { method: 'POST', headers: auth })).json());
   for (let i = 0; i < 30; i++) {
@@ -68,7 +92,7 @@ async function quoted(app: Awaited<ReturnType<typeof compose>>['app']) {
       body: JSON.stringify({ sessionId }) });
     expect(paid.status).toBe(200);
   }
-  return { assessmentId, quote: result.outcome.quote, policy, preCheckout, pay };
+  return { assessmentId, quote: result.outcome.quote, policy, preCheckout, pay, attachTo };
 }
 
 describe('policies in mock mode', () => {
@@ -96,6 +120,47 @@ describe('policies in mock mode', () => {
     const view = await app.request(`/orgs/${org.id}`, { headers: { Authorization: `Bearer ${token}` } });
     expect((await view.json() as { paidAccess: boolean }).paidAccess).toBe(true);
     expect((await policy('POST', { limitAmount: quote.defaultLimit, paymentOption: 'annual' })).status).toBe(409);
+    await drain();
+  });
+  it('lets an organization whose checkout was abandoned come back and buy, without opening the platform to it', async () => {
+    const { app, drain } = await compose(loadEnv(settings));
+    // Day one: the pre-checkout creates the account and the organization, the checkout opens, and the firm leaves Stripe unpaid.
+    const first = await quoted(app);
+    const { org, token } = await first.preCheckout();
+    const abandoned = await first.policy('POST', { limitAmount: first.quote.defaultLimit, paymentOption: 'annual' });
+    expect(abandoned.status).toBe(201);
+    const signedIn = { Authorization: `Bearer ${token}` };
+    const paidAccess = async () => (await (await app.request(`/orgs/${org.id}`, { headers: signedIn })).json() as { paidAccess: boolean }).paidAccess;
+    expect(await paidAccess()).toBe(false);
+    // Day two: a new scan and a new quote, attached to the organization it already has, which holds no plan and no policy.
+    const second = await quoted(app);
+    const attached = await second.attachTo(org.id);
+    expect(attached.status).toBe(201);
+    // Attaching the quote it buys opens nothing: the analyses portal still needs paid access.
+    expect(await paidAccess()).toBe(false);
+    expect((await app.request(`/orgs/${org.id}/analyses`, { headers: signedIn })).status).toBe(402);
+    // An analysis that is not a quote it can buy is still refused to the unpaid organization.
+    const unquoted = await scanned(app);
+    expect(await (await unquoted.attachTo(org.id)).json()).toMatchObject({ error: 'payment_required' });
+    // It reaches Stripe, pays, and the policy in force is what lets it in.
+    const opened = await second.policy('POST', { limitAmount: second.quote.defaultLimit, paymentOption: 'annual' });
+    expect(opened.status).toBe(201);
+    const checkout = PolicyCheckoutResponse.parse(await opened.json());
+    expect(checkout.checkoutUrl).toBeTruthy();
+    await second.pay(checkout.checkoutUrl!);
+    expect(Policy.parse(await (await second.policy('GET')).json())).toMatchObject({ status: 'issued' });
+    expect(await paidAccess()).toBe(true);
+    expect((await app.request(`/orgs/${org.id}/analyses`, { headers: signedIn })).status).toBe(200);
+    // Paid, it attaches any analysis, as before.
+    expect((await unquoted.attachTo(org.id)).status).toBe(201);
+    await drain();
+  });
+  it('with BINDING_ENABLED=false, an unpaid organization attaches nothing', async () => {
+    const { app, drain } = await compose(loadEnv({ ...settings, BINDING_ENABLED: 'false' }));
+    const first = await quoted(app);
+    const { org } = await first.preCheckout();
+    const second = await quoted(app);
+    expect(await (await second.attachTo(org.id)).json()).toMatchObject({ error: 'payment_required' });
     await drain();
   });
   it('gives the same policy number to the same steps after a reset', async () => {
